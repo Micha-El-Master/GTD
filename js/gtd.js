@@ -38,6 +38,7 @@ function createItem(title, now = new Date()) {
     waitingFor: null,
     waitingSince: null,
     dueDate: null,
+    startDate: null, // « pas avant le » : une action suivante reste cachée jusqu'à cette date
     reviewAt: null,
     repeat: null,
     flowStep: null, // numéro de l'étape d'un cycle (projet à modèle), sinon null
@@ -46,7 +47,7 @@ function createItem(title, now = new Date()) {
   };
 }
 
-function createProject(title, { outcome = '', areaId = null, goalId = null } = {}, now = new Date()) {
+function createProject(title, { outcome = '', areaId = null, goalId = null, sequential = false } = {}, now = new Date()) {
   return {
     id: newId('p'),
     title,
@@ -54,6 +55,8 @@ function createProject(title, { outcome = '', areaId = null, goalId = null } = {
     status: 'active',
     areaId,
     goalId,
+    sequential: sequential === true, // projet « dans l'ordre » : une seule action disponible à la fois
+    order: [], // ordre choisi des actions (les actions absentes de la liste suivent, par date de création)
     createdAt: now.toISOString(),
     doneAt: null,
   };
@@ -117,6 +120,13 @@ function repeatLabel(repeat) {
   return repeat.every === 1 ? single : many(repeat.every);
 }
 
+// Date de début : une date valide, jamais après l'échéance.
+function cleanStartDate(start, due) {
+  const date = cleanDate(start);
+  if (date && due && date > due) throw new Error('La date de début doit être avant l’échéance');
+  return date;
+}
+
 function cleanDate(value) {
   if (value === null || value === undefined || value === '') return null;
   if (!isIsoDate(value)) throw new Error('Date invalide');
@@ -154,6 +164,7 @@ function clarify(item, decision, today, projects = []) {
           timeMin: cleanMinutes(decision.timeMin),
           energy: cleanEnergy(decision.energy),
           dueDate: cleanDate(decision.dueDate),
+          startDate: cleanStartDate(decision.startDate, cleanDate(decision.dueDate)),
         },
       };
     case 'waiting': {
@@ -193,7 +204,7 @@ function completeItem(item, today) {
 
 // Remet un élément dans la boîte de réception pour le clarifier à nouveau.
 function sendBackToInbox(item) {
-  return { ...item, status: 'inbox', context: null, timeMin: null, energy: null, projectId: null, waitingFor: null, waitingSince: null, dueDate: null, reviewAt: null, flowStep: null, doneAt: null };
+  return { ...item, status: 'inbox', context: null, timeMin: null, energy: null, projectId: null, waitingFor: null, waitingSince: null, dueDate: null, startDate: null, reviewAt: null, flowStep: null, doneAt: null };
 }
 
 // Tri : les actions avec échéance d'abord (la plus proche en tête), puis les plus anciennes. Aucune priorité automatique.
@@ -207,15 +218,82 @@ function compareActions(a, b) {
 // Actions suivantes disponibles maintenant. Une action sans durée ou sans énergie renseignée n'est jamais masquée.
 // filters : { context, maxMinutes, energy } (énergie disponible : on garde les actions qui demandent au plus ce niveau).
 function filterNextActions(items, projects, filters = {}) {
+  const today = filters.today || todayISO();
   const activeProjects = new Set(projects.filter((p) => p.status === 'active').map((p) => p.id));
+  const blocked = sequentialBlockedIds(projects, items);
   const energyIndex = filters.energy ? ENERGY_LEVELS.indexOf(filters.energy) : -1;
   return items
     .filter((i) => i.status === 'next')
+    .filter((i) => !isDeferred(i, today))
+    .filter((i) => !blocked.has(i.id))
     .filter((i) => !i.projectId || activeProjects.has(i.projectId))
     .filter((i) => !filters.context || i.context === filters.context)
     .filter((i) => !filters.maxMinutes || i.timeMin === null || i.timeMin <= filters.maxMinutes)
     .filter((i) => energyIndex < 0 || !i.energy || ENERGY_LEVELS.indexOf(i.energy) <= energyIndex)
     .sort(compareActions);
+}
+
+// --- Actions différées (« pas avant le ») ----------------------------------------------------------------
+
+// Une action suivante dont la date de début n'est pas encore arrivée n'apparaît pas dans les actions disponibles.
+function isDeferred(item, today) {
+  return item.status === 'next' && isIsoDate(item.startDate) && item.startDate > today;
+}
+
+// Actions différées des projets actifs (ou sans projet), la plus proche en tête.
+function deferredActions(items, projects, today) {
+  const active = new Set(projects.filter((p) => p.status === 'active').map((p) => p.id));
+  return items
+    .filter((i) => isDeferred(i, today) && (!i.projectId || active.has(i.projectId)))
+    .sort((a, b) => (a.startDate < b.startDate ? -1 : a.startDate > b.startDate ? 1 : compareActions(a, b)));
+}
+
+// --- Projets séquentiels (« dans l'ordre ») --------------------------------------------------------------
+
+// Actions en cours d'un projet (suivantes et attentes), dans l'ordre choisi puis par date de création.
+function projectSequenceItems(project, items) {
+  const order = Array.isArray(project.order) ? project.order : [];
+  const rank = (id) => {
+    const at = order.indexOf(id);
+    return at < 0 ? Infinity : at;
+  };
+  return items
+    .filter((i) => i.projectId === project.id && (i.status === 'next' || i.status === 'waiting'))
+    .sort((a, b) => rank(a.id) - rank(b.id) || (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0));
+}
+
+// Dans un projet actif « dans l'ordre », seule la première action en cours compte : toutes les suivantes sont bloquées.
+// Une attente en tête bloque donc la suite, et une première action différée aussi.
+function sequentialBlockedIds(projects, items) {
+  const blocked = new Set();
+  for (const project of projects) {
+    if (project.status !== 'active' || !project.sequential) continue;
+    projectSequenceItems(project, items).slice(1).forEach((i) => blocked.add(i.id));
+  }
+  return blocked;
+}
+
+// Déplace un identifiant d'un cran (delta -1 = plus haut, +1 = plus bas) dans une liste ; liste inchangée en bout de course.
+function reorderIds(ids, id, delta) {
+  const at = ids.indexOf(id);
+  const to = at + delta;
+  if (at < 0 || to < 0 || to >= ids.length) return ids.slice();
+  const out = ids.slice();
+  [out[at], out[to]] = [out[to], out[at]];
+  return out;
+}
+
+// État d'un projet « dans l'ordre » : l'action disponible, celles qui suivent, ou l'attente qui bloque.
+function sequenceInfo(project, items, today) {
+  const list = projectSequenceItems(project, items);
+  const first = list[0] || null;
+  return {
+    first,
+    available: first && first.status === 'next' && !isDeferred(first, today) ? first : null,
+    blockedByWaiting: !!first && first.status === 'waiting' && list.length > 1,
+    blockedByDate: !!first && isDeferred(first, today) && list.length > 1,
+    upcoming: list.slice(1),
+  };
 }
 
 // Projets actifs : sans aucune action suivante ni attente, le projet est « bloqué » (à régler à la revue).
@@ -225,6 +303,7 @@ function projectHealth(projects, items) {
     .map((p) => {
       const nextCount = items.filter((i) => i.projectId === p.id && i.status === 'next').length;
       const waitingCount = items.filter((i) => i.projectId === p.id && i.status === 'waiting').length;
+      // Une action différée est une prochaine action : le projet n'est pas « bloqué ».
       return { project: p, nextCount, waitingCount, stalled: nextCount === 0 && waitingCount === 0 };
     });
 }
@@ -336,6 +415,11 @@ function editItem(item, patch, projects = []) {
   if ('energy' in patch) next.energy = cleanEnergy(patch.energy);
   if ('dueDate' in patch) next.dueDate = cleanDate(patch.dueDate);
   if ('reviewAt' in patch) next.reviewAt = cleanDate(patch.reviewAt);
+  if ('startDate' in patch) {
+    next.startDate = cleanDate(patch.startDate);
+    if (next.startDate && next.status !== 'next') throw new Error('La date de début ne s’applique qu’aux actions suivantes');
+  }
+  if (next.startDate && next.dueDate && next.startDate > next.dueDate) throw new Error('La date de début doit être avant l’échéance');
   if ('projectId' in patch) {
     const id = patch.projectId || null;
     if (id && !projects.some((p) => p.id === id && p.status !== 'done')) throw new Error('Projet introuvable');
@@ -363,6 +447,10 @@ function editProject(project, patch, horizons = []) {
     next.title = t;
   }
   if ('outcome' in patch) next.outcome = cleanText(patch.outcome, 1000);
+  if ('sequential' in patch) {
+    if (typeof patch.sequential !== 'boolean') throw new Error('Choix « dans l’ordre » invalide');
+    next.sequential = patch.sequential;
+  }
   const link = (field, level) => {
     if (!(field in patch)) return;
     const id = patch[field] || null;
@@ -397,10 +485,14 @@ function nextOccurrence(base, repeat, today) {
 function completeWithRepeat(item, today) {
   const done = { ...item, status: 'done', doneAt: today, repeat: null };
   if (item.status !== 'next' || !item.repeat) return { done, next: null };
+  const dueDate = nextOccurrence(item.dueDate || today, item.repeat, today);
+  // « Pas avant le » garde le même écart avec l'échéance (sans échéance d'origine : il coïncide avec la nouvelle).
+  const lead = item.startDate && item.dueDate ? daysBetween(item.startDate, item.dueDate) : 0;
   const next = {
     ...item,
     id: newId('i'),
-    dueDate: nextOccurrence(item.dueDate || today, item.repeat, today),
+    dueDate,
+    startDate: item.startDate ? addDaysISO(dueDate, -lead) : null,
     createdAt: new Date().toISOString(),
     doneAt: null,
   };

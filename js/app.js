@@ -293,8 +293,47 @@ async function promptInstall() {
   return outcome === 'accepted';
 }
 
+// Numéro de version affiché dans les Réglages. À garder identique au suffixe de CACHE_NAME dans sw.js (un test le vérifie).
+const APP_VERSION = '6';
+
+let swRegistration = null;
+let lastUpdateCheck = Date.now();
+const UPDATE_CHECK_MIN_MS = 5 * 60 * 1000;
+
+// Une application installée n'est presque jamais « rechargée » : on demande au navigateur de chercher une nouvelle version
+// quand on revient dans l'appli, au plus toutes les 5 minutes (force = sans attendre).
+function checkForUpdate(force = false) {
+  if (!swRegistration) return Promise.resolve(false);
+  const now = Date.now();
+  if (!force && now - lastUpdateCheck < UPDATE_CHECK_MIN_MS) return Promise.resolve(false);
+  lastUpdateCheck = now;
+  return swRegistration.update().then(() => true, () => false);
+}
+
+// Bannière « nouvelle version » : on ne recharge jamais la page de force (on perdrait une saisie en cours).
+function showUpdateBanner() {
+  if (document.getElementById('update-banner')) return;
+  const bar = document.createElement('div');
+  bar.id = 'update-banner';
+  bar.setAttribute('role', 'status');
+  bar.innerHTML = '<span>Une nouvelle version est disponible.</span><span class="row-actions"><button type="button" class="small primary" data-update-reload>Recharger</button><button type="button" class="small" data-update-later>Plus tard</button></span>';
+  document.body.appendChild(bar);
+  bar.querySelector('[data-update-reload]').addEventListener('click', () => location.reload());
+  bar.querySelector('[data-update-later]').addEventListener('click', () => bar.remove());
+}
+
 function registerServiceWorker() {
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if (!('serviceWorker' in navigator) || !navigator.serviceWorker) return;
+  // Au tout premier lancement, le service worker prend le contrôle sans qu'il y ait de « nouvelle version » à signaler.
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadController) showUpdateBanner();
+  });
+  navigator.serviceWorker.register('sw.js').then((reg) => { swRegistration = reg; }, () => {});
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') checkForUpdate();
+  });
+  setInterval(() => checkForUpdate(), 60 * 60 * 1000);
 }
 
 function appUrl() {
@@ -313,6 +352,7 @@ function actionMeta(item, today = todayISO()) {
   if (item.context) parts.push(esc(item.context));
   if (item.timeMin) parts.push(`${item.timeMin} min`);
   if (item.energy) parts.push(esc(energyLabel(item.energy)));
+  if (item.status === 'next' && item.startDate && item.startDate > today) parts.push(`dès le ${esc(formatDateFr(item.startDate, false))}`);
   if (item.repeat) parts.push(`🔁 ${esc(repeatLabel(item.repeat))}`);
   if (item.dueDate) parts.push(item.dueDate < today ? `<span class="badge warn">échu le ${esc(formatDateFr(item.dueDate, false))}</span>` : `pour le ${esc(formatDateFr(item.dueDate, false))}`);
   const left = daysLeftLabel(item, today);
@@ -332,7 +372,13 @@ function completeMessage(res) {
     const when = n.dueDate ? ` (avant le ${formatDateFr(n.dueDate, false)})` : '';
     return `Terminé ✓ — ${n.status === 'waiting' ? 'j’attends' : 'étape suivante'} : ${n.title}${when}`;
   }
-  return res && res.next ? `Terminé ✓ — prochaine le ${formatDateFr(res.next.dueDate, false)}` : 'Terminé ✓';
+  if (res && res.next) return `Terminé ✓ — prochaine le ${formatDateFr(res.next.dueDate, false)}`;
+  if (res && res.unlocked) {
+    const n = res.unlocked;
+    const later = n.startDate && n.startDate > todayISO() ? ` (dès le ${formatDateFr(n.startDate, false)})` : '';
+    return `Terminé ✓ — à suivre : ${n.title}${later}`;
+  }
+  return 'Terminé ✓';
 }
 
 // Termine une action ou une attente, partout dans l'appli. Une étape de cycle qui pose une question ouvre d'abord la question.

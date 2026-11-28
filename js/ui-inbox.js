@@ -59,6 +59,7 @@ function stepBody(item) {
     case 'next':
       return `<p class="question">Action suivante</p><form data-form="next" novalidate>${detailFields()}
         <label for="f-dueDate">Échéance (seulement si elle est réelle)</label><input id="f-dueDate" name="dueDate" type="date">
+        <label for="f-startDate">Disponible à partir du (facultatif)</label><input id="f-startDate" name="startDate" type="date">
         ${projectSelect()}
         <div class="row between" style="margin-top:14px"><button type="button" data-go="delegate">← Retour</button><button type="submit" class="primary">Enregistrer</button></div></form>`;
     case 'waiting':
@@ -110,7 +111,7 @@ function renderInbox() {
 function decisionFromForm(kind, form) {
   const f = Object.fromEntries(new FormData(form).entries());
   const base = { context: f.context || null, timeMin: f.timeMin || null, energy: f.energy || null, dueDate: f.dueDate || null, projectId: f.projectId || null };
-  if (kind === 'next') return { type: 'next', ...base };
+  if (kind === 'next') return { type: 'next', ...base, startDate: f.startDate || null };
   if (kind === 'waiting') return { type: 'waiting', waitingFor: f.waitingFor, dueDate: f.dueDate || null, projectId: f.projectId || null };
   return { type: 'project', projectTitle: f.projectTitle, outcome: f.outcome, nextAction: f.nextAction, context: base.context, timeMin: base.timeMin, energy: base.energy, areaId: f.areaId || null, goalId: f.goalId || null };
 }
