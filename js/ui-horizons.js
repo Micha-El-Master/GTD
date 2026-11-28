@@ -63,5 +63,4 @@ document.addEventListener('click', (e) => {
   }
 });
 
-document.addEventListener('DOMContentLoaded', renderHorizons);
-document.addEventListener('gtd:changed', renderHorizons);
+registerRender(renderHorizons);

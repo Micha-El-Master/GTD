@@ -55,6 +55,7 @@ function createApp({ now = new Date(2026, 10, 18, 12, 0, 0), store = {} } = {}) 
 
   return {
     store,
+    sandbox, // pour injecter des fonctions (faux fetch) dans le contexte isolé
     // Les valeurs retournées sont clonées : les tableaux/objets d'un autre contexte ne se comparent pas en mode strict.
     run: (code) => {
       const clone = (v) => (v && typeof v === 'object' ? JSON.parse(JSON.stringify(v)) : v);

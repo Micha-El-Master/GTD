@@ -15,8 +15,9 @@ const STORAGE_KEYS = {
   HORIZONS: 'gtd_horizons',
   SETTINGS: 'gtd_settings',
   REVIEWS: 'gtd_reviews',
+  SYNC: 'gtd_sync', // identifiants du serveur de synchronisation : jamais exportés ni transférés
 };
-const DATA_KEYS = Object.values(STORAGE_KEYS);
+const DATA_KEYS = [STORAGE_KEYS.ITEMS, STORAGE_KEYS.PROJECTS, STORAGE_KEYS.HORIZONS, STORAGE_KEYS.SETTINGS, STORAGE_KEYS.REVIEWS];
 
 const DEFAULT_CONTEXTS = ['@maison', '@ordinateur', '@téléphone', '@courses', '@bureau'];
 
@@ -42,6 +43,16 @@ function addDaysISO(iso, n) {
   const d = new Date(iso + 'T12:00:00');
   d.setDate(d.getDate() + n);
   return isoOf(d);
+}
+
+// Ajoute n mois en gardant le jour du mois quand il existe, sinon le dernier jour (31 janvier + 1 mois = 28 février).
+function addMonthsISO(iso, n) {
+  const [y, m, d] = iso.split('-').map(Number);
+  const total = y * 12 + (m - 1) + n;
+  const ny = Math.floor(total / 12);
+  const nm = total % 12;
+  const last = new Date(ny, nm + 1, 0).getDate();
+  return `${ny}-${String(nm + 1).padStart(2, '0')}-${String(Math.min(d, last)).padStart(2, '0')}`;
 }
 
 function daysBetween(isoA, isoB) {
@@ -126,6 +137,8 @@ function getSettings() {
     theme: 'auto',
     contexts: DEFAULT_CONTEXTS,
     horizonReviews: {},
+    reviewDay: 5, // jour de la revue hebdomadaire (0 = dimanche … 6 = samedi) : vendredi
+    reviewTime: '16:00',
     lastBackupAt: null,
     backupSnoozeUntil: null,
   };
@@ -133,6 +146,8 @@ function getSettings() {
   const merged = { ...defaults, ...(isPlainObject(saved) ? saved : {}) };
   if (!Array.isArray(merged.contexts)) merged.contexts = DEFAULT_CONTEXTS;
   if (!isPlainObject(merged.horizonReviews)) merged.horizonReviews = {};
+  if (!Number.isInteger(merged.reviewDay) || merged.reviewDay < 0 || merged.reviewDay > 6) merged.reviewDay = 5;
+  if (typeof merged.reviewTime !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(merged.reviewTime)) merged.reviewTime = '16:00';
   return merged;
 }
 
@@ -148,10 +163,11 @@ function loadData() {
 // --- Actions sur les données ----------------------------------------------------------------------
 
 // Capture rapide : un titre → un élément dans la boîte de réception. Retourne l'élément, ou null si vide / échec.
-function captureItem(title) {
+function captureItem(title, notes = '') {
   const t = typeof title === 'string' ? title.trim().replace(/\s+/g, ' ').slice(0, MAX_TITLE) : '';
   if (!t) return null;
   const item = createItem(t);
+  item.notes = typeof notes === 'string' ? notes.trim().slice(0, 5000) : '';
   const items = getItems();
   items.push(item);
   return saveItems(items) ? item : null;
@@ -171,6 +187,51 @@ function removeItem(id) {
   const next = items.filter((i) => i.id !== id);
   if (next.length === items.length) throw new Error('Élément introuvable');
   if (!saveItems(next)) throw new Error('Impossible d’enregistrer');
+}
+
+// Modifie un élément (voir editItem dans gtd.js) et l'enregistre.
+function applyItemEdit(id, patch) {
+  const items = getItems();
+  const idx = items.findIndex((i) => i.id === id);
+  if (idx < 0) throw new Error('Élément introuvable');
+  items[idx] = editItem(items[idx], patch, getProjects());
+  if (!saveItems(items)) throw new Error('Impossible d’enregistrer');
+  return items[idx];
+}
+
+function applyProjectEdit(id, patch) {
+  const projects = getProjects();
+  const idx = projects.findIndex((p) => p.id === id);
+  if (idx < 0) throw new Error('Projet introuvable');
+  projects[idx] = editProject(projects[idx], patch, getHorizons());
+  if (!saveProjects(projects)) throw new Error('Impossible d’enregistrer');
+  return projects[idx];
+}
+
+// Termine une action. Si elle se répète, l'occurrence suivante est créée dans la même écriture.
+function completeAction(id) {
+  const items = getItems();
+  const idx = items.findIndex((i) => i.id === id);
+  if (idx < 0) throw new Error('Élément introuvable');
+  const { done, next } = completeWithRepeat(items[idx], todayISO());
+  items[idx] = done;
+  if (next) items.push(next);
+  if (!saveItems(items)) throw new Error('Impossible d’enregistrer');
+  return { done, next };
+}
+
+// Remet une action terminée dans les actions suivantes.
+function reopenItem(id) {
+  return updateItem(id, { status: 'next', doneAt: null });
+}
+
+// Supprime les éléments terminés depuis plus de `days` jours. Retourne le nombre supprimé.
+function purgeDone(days = 90) {
+  const items = getItems();
+  const stale = new Set(staleDone(items, todayISO(), days).map((i) => i.id));
+  if (!stale.size) return 0;
+  if (!saveItems(items.filter((i) => !stale.has(i.id)))) throw new Error('Impossible d’enregistrer');
+  return stale.size;
 }
 
 // Clarifie un élément de la boîte (voir clarify dans gtd.js). Crée le projet éventuel avant l'élément, avec retour arrière.
@@ -376,10 +437,18 @@ function validateImportData(data) {
     if (i.timeMin !== null && i.timeMin !== undefined && (!Number.isInteger(i.timeMin) || i.timeMin < 1 || i.timeMin > 1440)) throw new Error('Durée invalide');
     if (i.energy !== null && i.energy !== undefined && !ENERGY_LEVELS.includes(i.energy)) throw new Error('Énergie invalide');
     if (i.projectId && !projectIds.has(i.projectId)) throw new Error('Projet introuvable');
+    try {
+      cleanRepeat(i.repeat);
+    } catch (e) {
+      throw new Error('Répétition invalide');
+    }
     if (typeof i.createdAt !== 'string' || Number.isNaN(Date.parse(i.createdAt))) throw new Error('Date de création invalide');
   }
   if (d.settings !== undefined) {
     if (!isPlainObject(d.settings)) throw new Error('Réglages invalides');
+    const st = d.settings;
+    if (st.reviewDay !== undefined && (!Number.isInteger(st.reviewDay) || st.reviewDay < 0 || st.reviewDay > 6)) throw new Error('Jour de revue invalide');
+    if (st.reviewTime !== undefined && !/^([01]\d|2[0-3]):[0-5]\d$/.test(st.reviewTime)) throw new Error('Heure de revue invalide');
     const c = d.settings.contexts;
     if (c !== undefined && (!Array.isArray(c) || c.length > 50 || c.some((x) => typeof x !== 'string' || !x.trim() || x.length > 40))) {
       throw new Error('Contextes invalides');
@@ -475,7 +544,7 @@ function restoreLocalBackup() {
 // Efface toutes les données de l'appli sur cet appareil, en gardant la copie de sécurité qui vient d'être faite.
 function eraseAllData() {
   createLocalBackup('erase');
-  DATA_KEYS.forEach((key) => localStorage.removeItem(key));
+  [...DATA_KEYS, STORAGE_KEYS.SYNC].forEach((key) => localStorage.removeItem(key));
   if (typeof sessionStorage !== 'undefined') sessionStorage.clear();
 }
 
@@ -524,4 +593,186 @@ async function readTransferCode(code) {
   const json = new TextDecoder().decode(bytes);
   parseImportJson(json);
   return json;
+}
+
+// --- Agenda (.ics) : de vrais rappels, via l'application Agenda du téléphone ---------------------------
+
+function icsEscape(text) {
+  return String(text).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+}
+
+// Lignes de 75 caractères au plus (RFC 5545), coupées sans casser un caractère.
+function icsFold(line) {
+  const chars = Array.from(line);
+  const out = [];
+  let i = 0;
+  let size = 70;
+  while (i < chars.length) {
+    out.push((out.length ? ' ' : '') + chars.slice(i, i + size).join(''));
+    i += size;
+    size = 69;
+  }
+  return out.join('\r\n');
+}
+
+function icsDocument(eventLines) {
+  return [...['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//GTD//FR', 'CALSCALE:GREGORIAN'], ...eventLines, 'END:VCALENDAR'].map(icsFold).join('\r\n') + '\r\n';
+}
+
+function icsUtc(d) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}Z`;
+}
+
+// Revue hebdomadaire : un événement récurrent au jour et à l'heure choisis, avec alarme.
+function buildReviewICS(settings = getSettings(), appUrl = '', now = new Date()) {
+  const [h, m] = settings.reviewTime.split(':').map(Number);
+  let first = null;
+  for (let i = 0; i < 8 && !first; i++) {
+    const d = new Date(now);
+    d.setDate(d.getDate() + i);
+    d.setHours(h, m, 0, 0);
+    if (d.getDay() === settings.reviewDay && d >= now) first = d;
+  }
+  const pad = (n) => String(n).padStart(2, '0');
+  const local = (d) => `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}T${pad(d.getHours())}${pad(d.getMinutes())}00`;
+  const end = new Date(first.getTime() + 30 * 60000);
+  const codes = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
+  return icsDocument([
+    'BEGIN:VEVENT',
+    `UID:gtd-review@gtd`,
+    `DTSTAMP:${icsUtc(now)}`,
+    `DTSTART:${local(first)}`,
+    `DTEND:${local(end)}`,
+    `RRULE:FREQ=WEEKLY;BYDAY=${codes[settings.reviewDay]}`,
+    'SUMMARY:Revue hebdomadaire GTD',
+    `DESCRIPTION:${icsEscape('Videz la boîte, relisez vos projets, relancez les attentes.' + (appUrl ? ' ' + appUrl : ''))}`,
+    'BEGIN:VALARM',
+    'TRIGGER:-PT10M',
+    'ACTION:DISPLAY',
+    'DESCRIPTION:Revue hebdomadaire GTD',
+    'END:VALARM',
+    'END:VEVENT',
+  ]);
+}
+
+// Échéance d'une action : événement sur la journée entière, alarme à 9 h, répétition reprise de l'action.
+function buildItemICS(item, appUrl = '', now = new Date()) {
+  if (!isIsoDate(item.dueDate)) throw new Error('Cette action n’a pas d’échéance');
+  const compact = (iso) => iso.replace(/-/g, '');
+  const freq = item.repeat ? { day: 'DAILY', week: 'WEEKLY', month: 'MONTHLY', year: 'YEARLY' }[item.repeat.unit] : null;
+  const description = [item.notes, appUrl].filter(Boolean).join('\n');
+  return icsDocument([
+    'BEGIN:VEVENT',
+    `UID:gtd-${item.id}@gtd`,
+    `DTSTAMP:${icsUtc(now)}`,
+    `DTSTART;VALUE=DATE:${compact(item.dueDate)}`,
+    `DTEND;VALUE=DATE:${compact(addDaysISO(item.dueDate, 1))}`,
+    ...(freq ? [`RRULE:FREQ=${freq};INTERVAL=${item.repeat.every}`] : []),
+    `SUMMARY:${icsEscape(item.title)}`,
+    ...(description ? [`DESCRIPTION:${icsEscape(description)}`] : []),
+    'BEGIN:VALARM',
+    'TRIGGER:PT9H',
+    'ACTION:DISPLAY',
+    `DESCRIPTION:${icsEscape(item.title)}`,
+    'END:VALARM',
+    'END:VEVENT',
+  ]);
+}
+
+function downloadICS(text, filename) {
+  downloadBlob(new Blob([text], { type: 'text/calendar;charset=utf-8' }), filename);
+}
+
+// --- Synchronisation WebDAV (facultative) ---------------------------------------------------------
+// Un seul fichier JSON sur un serveur WebDAV. On envoie ou on récupère explicitement : jamais de fusion automatique.
+// Protection : l'envoi est refusé si le serveur contient une version que cet appareil n'a pas vue (`remoteStamp`).
+
+function getSyncConfig() {
+  const saved = readJSON(STORAGE_KEYS.SYNC, {});
+  return { url: '', user: '', pass: '', etag: null, remoteStamp: null, lastSyncAt: null, ...(isPlainObject(saved) ? saved : {}) };
+}
+
+function saveSyncConfig(config) {
+  return writeJSON(STORAGE_KEYS.SYNC, config);
+}
+
+function validateSyncUrl(url) {
+  let u;
+  try {
+    u = new URL(String(url).trim());
+  } catch (e) {
+    throw new Error('Adresse invalide');
+  }
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
+  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && local)) throw new Error('L’adresse doit commencer par https://');
+  return u.href;
+}
+
+function syncError(message, code) {
+  const err = new Error(message);
+  err.code = code;
+  return err;
+}
+
+function syncHeader(res, name) {
+  return res && res.headers && typeof res.headers.get === 'function' ? res.headers.get(name) : null;
+}
+
+async function syncCall(config, method, { body, headers = {}, fetchImpl } = {}) {
+  const doFetch = fetchImpl || (typeof fetch === 'function' ? fetch : null);
+  if (!doFetch) throw new Error('Synchronisation indisponible ici');
+  const url = validateSyncUrl(config.url);
+  const auth = config.user ? { Authorization: 'Basic ' + bytesToBase64(new TextEncoder().encode(`${config.user}:${config.pass || ''}`)) } : {};
+  let res;
+  try {
+    res = await doFetch(url, { method, headers: { ...auth, ...headers }, body, cache: 'no-store', credentials: 'omit' });
+  } catch (e) {
+    throw syncError('Serveur injoignable : vérifiez l’adresse, la connexion et les autorisations CORS du serveur', 'network');
+  }
+  if (res.status === 401 || res.status === 403) throw syncError('Identifiants refusés par le serveur', 'auth');
+  return res;
+}
+
+// Lit et valide le fichier distant. Retourne { missing: true } s'il n'existe pas encore.
+async function syncReadRemote(config, fetchImpl) {
+  const res = await syncCall(config, 'GET', { fetchImpl });
+  if (res.status === 404) return { missing: true };
+  if (!res.ok) throw syncError(`Le serveur a répondu ${res.status}`, 'http');
+  const text = await res.text();
+  const data = parseImportJson(text);
+  return { json: text, data, etag: syncHeader(res, 'ETag') };
+}
+
+async function syncPush({ force = false, fetchImpl } = {}) {
+  const config = getSyncConfig();
+  if (!force) {
+    const remote = await syncReadRemote(config, fetchImpl);
+    if (!remote.missing && remote.data.exportedAt !== config.remoteStamp) {
+      throw syncError('Le serveur contient une version que cet appareil n’a pas récupérée. Récupérez-la d’abord, ou forcez l’envoi pour la remplacer.', 'conflict');
+    }
+  }
+  const data = collectExportData();
+  const headers = { 'Content-Type': 'application/json' };
+  if (!force && config.etag) headers['If-Match'] = config.etag;
+  const res = await syncCall(config, 'PUT', { body: JSON.stringify(data), headers, fetchImpl });
+  if (res.status === 412) throw syncError('Le serveur a changé entre-temps. Récupérez sa version d’abord.', 'conflict');
+  if (!res.ok) throw syncError(`Le serveur a répondu ${res.status}`, 'http');
+  const at = new Date().toISOString();
+  saveSyncConfig({ ...config, etag: syncHeader(res, 'ETag'), remoteStamp: data.exportedAt, lastSyncAt: at });
+  markBackup();
+  return { at };
+}
+
+// Télécharge et valide la version du serveur, sans rien modifier : l'appelant montre l'aperçu puis confirme avec applySyncPull.
+async function syncPull({ fetchImpl } = {}) {
+  const config = getSyncConfig();
+  const remote = await syncReadRemote(config, fetchImpl);
+  if (remote.missing) throw syncError('Aucune sauvegarde sur le serveur pour l’instant', 'missing');
+  return { json: remote.json, etag: remote.etag, stamp: remote.data.exportedAt, preview: buildImportPreview(remote.json) };
+}
+
+function applySyncPull(pull) {
+  importData(pull.json);
+  saveSyncConfig({ ...getSyncConfig(), etag: pull.etag, remoteStamp: pull.stamp, lastSyncAt: new Date().toISOString() });
 }

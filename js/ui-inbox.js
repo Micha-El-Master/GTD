@@ -125,13 +125,14 @@ function decide(decision) {
     renderInbox();
     return;
   }
+  const labels = { trash: 'Supprimé', reference: 'Gardé en référence', someday: 'Rangé dans « un jour / peut-être »', done: 'Fait ✓', next: 'Action suivante ajoutée', waiting: 'Ajouté aux « en attente »', project: 'Projet créé' };
+  const previousStep = step;
+  message = '';
+  step = 'actionable';
   try {
-    applyClarification(item.id, { ...decision, title: decision.type === 'project' ? undefined : title });
-    message = '';
-    step = 'actionable';
-    showToast({ trash: 'Supprimé', reference: 'Gardé en référence', someday: 'Rangé dans « un jour / peut-être »', done: 'Fait ✓', next: 'Action suivante ajoutée', waiting: 'Ajouté aux « en attente »', project: 'Projet créé' }[decision.type]);
-    notifyChanged();
+    runWithUndo(labels[decision.type], () => applyClarification(item.id, { ...decision, title: decision.type === 'project' ? undefined : title }));
   } catch (e) {
+    step = previousStep;
     message = e.message;
     renderInbox();
   }
@@ -163,5 +164,4 @@ document.addEventListener('submit', (e) => {
   decide(decisionFromForm(form.dataset.form, form));
 });
 
-document.addEventListener('DOMContentLoaded', renderInbox);
-document.addEventListener('gtd:changed', renderInbox);
+registerRender(renderInbox);

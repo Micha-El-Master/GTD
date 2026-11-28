@@ -1,4 +1,4 @@
-const CACHE_NAME = 'gtd-v1';
+const CACHE_NAME = 'gtd-v2';
 const ASSETS = [
   'index.html',
   'inbox.html',
@@ -12,6 +12,7 @@ const ASSETS = [
   'js/storage.js',
   'js/gtd.js',
   'js/app.js',
+  'js/edit.js',
   'js/ui-home.js',
   'js/ui-inbox.js',
   'js/ui-actions.js',

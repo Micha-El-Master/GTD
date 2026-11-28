@@ -49,5 +49,4 @@ document.addEventListener('change', (e) => {
   }
 });
 
-document.addEventListener('DOMContentLoaded', renderReview);
-document.addEventListener('gtd:changed', renderReview);
+registerRender(renderReview);

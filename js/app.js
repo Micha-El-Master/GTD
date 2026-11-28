@@ -1,7 +1,16 @@
-// Éléments communs à toutes les pages : thème, barre du bas avec capture rapide, service worker.
+// Éléments communs à toutes les pages : thème, barre du bas avec capture rapide, feuilles modales, annulation, service worker.
 
 function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+// Échappe le texte puis rend les adresses http(s) cliquables. Rien d'autre n'est interprété.
+function linkify(text) {
+  return esc(text).replace(/https?:\/\/(?:[^\s<&"']|&amp;)+/g, (url) => {
+    const clean = url.replace(/(?:[.,;:!?)\]]|&amp;)+$/, '');
+    const rest = url.slice(clean.length);
+    return `<a href="${clean}" target="_blank" rel="noopener noreferrer">${clean}</a>${rest}`;
+  });
 }
 
 function resolveTheme(setting) {
@@ -18,6 +27,8 @@ if (window.matchMedia) {
     if (getSettings().theme === 'auto') applyTheme();
   });
 }
+
+// --- Barre du bas --------------------------------------------------------------------------------
 
 const NAV_ITEMS = [
   { href: 'index.html', icon: '🏠', label: 'Accueil' },
@@ -53,56 +64,125 @@ function renderBottomNav() {
   if (btn) btn.addEventListener('click', openCapture);
 }
 
-function showToast(message) {
+// --- Notification en bas d'écran, avec « Annuler » facultatif -------------------------------------
+
+function clearToast() {
   const old = document.querySelector('.toast');
   if (old) old.remove();
+}
+
+function showToast(message, { undo = null } = {}) {
+  clearToast();
   const el = document.createElement('div');
   el.className = 'toast';
   el.setAttribute('role', 'status');
-  el.textContent = message;
+  const text = document.createElement('span');
+  text.textContent = message;
+  el.appendChild(text);
+  let timer = null;
+  if (undo) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'toast-undo';
+    btn.textContent = 'Annuler';
+    btn.addEventListener('click', () => {
+      clearTimeout(timer);
+      el.remove();
+      undo();
+    });
+    el.appendChild(btn);
+  }
   document.body.appendChild(el);
-  setTimeout(() => el.remove(), 2200);
+  timer = setTimeout(() => el.remove(), undo ? 6500 : 2200);
 }
+
+// --- Redessin des pages ------------------------------------------------------------------------
 
 // Quelque chose a changé dans les données : les pages se redessinent, la pastille de la boîte se met à jour.
-function notifyChanged() {
+// `background: true` = changement venu d'ailleurs que de la page (capture) : on ne redessine pas un formulaire en cours de saisie.
+function notifyChanged({ background = false } = {}) {
   renderBottomNav();
-  document.dispatchEvent(new Event('gtd:changed'));
+  document.dispatchEvent(new CustomEvent('gtd:changed', { detail: { background } }));
 }
 
-let captureReturnFocus = null;
+function isMainDirty() {
+  const main = document.querySelector('main');
+  if (!main) return false;
+  return [...main.querySelectorAll('input, textarea, select')].some((el) => {
+    if (el.type === 'file' || el.type === 'button' || el.type === 'submit') return false;
+    if (el.tagName === 'SELECT') return [...el.options].some((o) => o.selected !== o.defaultSelected);
+    if (el.type === 'checkbox' || el.type === 'radio') return el.checked !== el.defaultChecked;
+    return el.value !== el.defaultValue;
+  });
+}
 
-// Capture rapide : on tape, Entrée valide, le champ se vide et reste actif pour enchaîner (vider sa tête).
-function openCapture() {
-  if (document.querySelector('.sheet-backdrop')) return;
-  captureReturnFocus = document.activeElement;
+function registerRender(render) {
+  document.addEventListener('DOMContentLoaded', render);
+  document.addEventListener('gtd:changed', (e) => {
+    if (e.detail && e.detail.background && isMainDirty()) return;
+    render();
+  });
+}
+
+// --- Annulation ----------------------------------------------------------------------------------
+
+function snapshotData() {
+  const snap = {};
+  [STORAGE_KEYS.ITEMS, STORAGE_KEYS.PROJECTS].forEach((key) => {
+    try { snap[key] = localStorage.getItem(key); } catch (e) { snap[key] = null; }
+  });
+  return snap;
+}
+
+function restoreData(snap) {
+  Object.entries(snap).forEach(([key, value]) => {
+    try {
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
+    } catch (e) { /* stockage indisponible : rien à restaurer */ }
+  });
+}
+
+// Exécute une modification, prévient la page, et propose « Annuler » quelques secondes.
+function runWithUndo(message, fn) {
+  const before = snapshotData();
+  const result = fn();
+  notifyChanged();
+  showToast(typeof message === 'function' ? message(result) : message, { undo: () => { restoreData(before); notifyChanged(); showToast('Annulé'); } });
+  return result;
+}
+
+// --- Feuille modale générique ------------------------------------------------------------------
+
+// onSubmit(valeurs, { close, setMessage }) : lever une Error affiche son message dans la feuille ; retourner 'keep' la garde ouverte.
+function openSheet({ title, html, submitLabel = 'Enregistrer', cancelLabel = 'Annuler', extra = '', onSubmit }) {
+  const previous = document.activeElement;
   const backdrop = document.createElement('div');
   backdrop.className = 'sheet-backdrop';
   backdrop.innerHTML = `
-    <form class="sheet" role="dialog" aria-modal="true" aria-labelledby="capture-title" novalidate>
-      <h2 id="capture-title">Capturer</h2>
-      <label for="capture-input" class="visually-hidden">Ce qui vous occupe l’esprit</label>
-      <input id="capture-input" name="title" type="text" maxlength="${MAX_TITLE}" placeholder="Une idée, une tâche, un engagement…" autocomplete="off" enterkeyhint="send">
-      <p class="muted small" id="capture-count" aria-live="polite"></p>
-      <div class="row between">
-        <button type="button" data-capture-close>Fermer</button>
-        <button type="submit" class="primary">Capturer</button>
+    <form class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" novalidate>
+      <h2 id="sheet-title">${esc(title)}</h2>
+      ${html}
+      <p class="small sheet-msg" id="sheet-msg" role="alert"></p>
+      <div class="row between sheet-actions">
+        <button type="button" data-sheet-cancel>${esc(cancelLabel)}</button>
+        ${extra}
+        <button type="submit" class="primary">${esc(submitLabel)}</button>
       </div>
     </form>`;
   document.body.appendChild(backdrop);
   const form = backdrop.querySelector('form');
-  const input = backdrop.querySelector('#capture-input');
-  const counter = backdrop.querySelector('#capture-count');
-  let captured = 0;
+  const msg = backdrop.querySelector('#sheet-msg');
+  const setMessage = (text) => { msg.textContent = text; };
   const close = () => {
     backdrop.remove();
     document.removeEventListener('keydown', onKey);
-    if (captureReturnFocus && captureReturnFocus.focus) captureReturnFocus.focus();
+    if (previous && previous.focus && document.contains(previous)) previous.focus();
   };
   const onKey = (e) => {
     if (e.key === 'Escape') close();
     if (e.key === 'Tab') {
-      const focusable = [...form.querySelectorAll('input, button')];
+      const focusable = [...form.querySelectorAll('input, select, textarea, button')].filter((el) => !el.disabled);
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
       if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
@@ -111,32 +191,76 @@ function openCapture() {
   };
   document.addEventListener('keydown', onKey);
   backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
-  backdrop.querySelector('[data-capture-close]').addEventListener('click', close);
-  form.addEventListener('submit', (e) => {
+  form.querySelector('[data-sheet-cancel]').addEventListener('click', close);
+  form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const item = captureItem(input.value);
-    if (!item) {
-      counter.textContent = input.value.trim() ? 'Enregistrement impossible (stockage plein ou bloqué).' : 'Écrivez quelque chose à capturer.';
-      input.focus();
-      return;
+    setMessage('');
+    try {
+      const result = await onSubmit(Object.fromEntries(new FormData(form).entries()), { close, setMessage, form });
+      if (result !== 'keep') close();
+    } catch (err) {
+      setMessage(err.message);
     }
-    captured++;
-    input.value = '';
-    counter.textContent = `${captured} capturé${captured > 1 ? 's' : ''} — vous pouvez continuer.`;
-    input.focus();
-    notifyChanged();
   });
-  input.focus();
+  const first = form.querySelector('[data-autofocus]') || form.querySelector('input, select, textarea');
+  if (first) first.focus();
+  return { close, form, setMessage };
 }
 
-// Appelé par la page d'accueil et le raccourci d'application : index.html?capture=1 ouvre la capture.
-function openCaptureFromUrl() {
+// Capture rapide : on tape, Entrée valide, le champ se vide et reste actif pour enchaîner (vider sa tête).
+function openCapture() {
+  if (document.querySelector('.sheet-backdrop')) return;
+  let captured = 0;
+  openSheet({
+    title: 'Capturer',
+    html: `<label for="capture-input" class="visually-hidden">Ce qui vous occupe l’esprit</label>
+      <input id="capture-input" name="title" type="text" maxlength="${MAX_TITLE}" placeholder="Une idée, une tâche, un engagement…" autocomplete="off" enterkeyhint="send" data-autofocus>`,
+    submitLabel: 'Capturer',
+    cancelLabel: 'Fermer',
+    onSubmit: (values, { form, setMessage }) => {
+      const input = form.querySelector('#capture-input');
+      const item = captureItem(values.title);
+      if (!item) {
+        setMessage(String(values.title || '').trim() ? 'Enregistrement impossible (stockage plein ou bloqué).' : 'Écrivez quelque chose à capturer.');
+        input.focus();
+        return 'keep';
+      }
+      captured++;
+      clearToast(); // un « Annuler » en cours restaurerait l'état d'avant et ferait disparaître cette capture
+      input.value = '';
+      setMessage(`${captured} capturé${captured > 1 ? 's' : ''} — vous pouvez continuer.`);
+      input.focus();
+      notifyChanged({ background: true });
+      return 'keep';
+    },
+  });
+}
+
+// Adresses spéciales : index.html?capture=1 (raccourci d'application) et partage depuis une autre application
+// (index.html?title=…&text=…&url=…, déclaré dans manifest.json). Un partage arrive directement dans la boîte.
+function handleUrlActions() {
   const params = new URLSearchParams(location.search);
   if (params.get('capture') === '1') {
     history.replaceState(null, '', location.pathname);
     openCapture();
+    return;
+  }
+  const title = (params.get('title') || '').trim();
+  const text = (params.get('text') || '').trim();
+  const url = (params.get('url') || '').trim();
+  if (!title && !text && !url) return;
+  history.replaceState(null, '', location.pathname);
+  const head = (title || text || url).split('\n')[0];
+  const notes = [text && text !== head ? text : '', url && url !== head ? url : ''].filter(Boolean).join('\n');
+  if (captureItem(head, notes)) {
+    showToast('Ajouté à la boîte de réception');
+    notifyChanged();
+  } else {
+    showToast('Partage impossible : stockage plein ou bloqué');
   }
 }
+
+// --- Installation, stockage persistant, service worker -------------------------------------------
 
 function isStandalone() {
   return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true;
@@ -171,18 +295,75 @@ function registerServiceWorker() {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 
+function appUrl() {
+  return location.origin + location.pathname.replace(/[^/]*$/, '');
+}
+
+// --- Aides d'affichage -------------------------------------------------------------------------
+
 function energyLabel(level) {
   return ENERGY_LABELS[level] || '';
 }
 
-// Libellé court d'une action : contexte, durée, énergie, échéance.
+// Libellé court d'une action : contexte, durée, énergie, répétition, échéance.
 function actionMeta(item, today = todayISO()) {
   const parts = [];
   if (item.context) parts.push(esc(item.context));
   if (item.timeMin) parts.push(`${item.timeMin} min`);
   if (item.energy) parts.push(esc(energyLabel(item.energy)));
+  if (item.repeat) parts.push(`🔁 ${esc(repeatLabel(item.repeat))}`);
   if (item.dueDate) parts.push(item.dueDate < today ? `<span class="badge warn">échu le ${esc(formatDateFr(item.dueDate, false))}</span>` : `pour le ${esc(formatDateFr(item.dueDate, false))}`);
   return parts.join(' · ');
+}
+
+function notesHtml(item) {
+  return item.notes ? `<div class="notes small">${linkify(item.notes)}</div>` : '';
+}
+
+// Message après avoir terminé une action : mentionne la prochaine occurrence d'une action répétée.
+function completeMessage(res) {
+  return res && res.next ? `Terminé ✓ — prochaine le ${formatDateFr(res.next.dueDate, false)}` : 'Terminé ✓';
+}
+
+// --- Filtres « contexte / temps / énergie », partagés entre l'accueil et la page Actions ----------
+
+const TIME_FILTERS = [5, 15, 30, 60];
+
+function getFilters() {
+  try {
+    const f = JSON.parse(sessionStorage.getItem('gtd_filters') || '{}');
+    return { context: typeof f.context === 'string' ? f.context : '', maxMinutes: Number(f.maxMinutes) || 0, energy: ENERGY_LEVELS.includes(f.energy) ? f.energy : '' };
+  } catch (e) {
+    return { context: '', maxMinutes: 0, energy: '' };
+  }
+}
+
+function setFilters(filters) {
+  try { sessionStorage.setItem('gtd_filters', JSON.stringify(filters)); } catch (e) { /* stockage de session indisponible */ }
+}
+
+function chipGroup(label, name, options, current) {
+  return `<div role="group" aria-label="${esc(label)}"><div class="small muted">${esc(label)}</div><div class="chips">${options
+    .map((o) => `<button type="button" class="chip" data-filter="${name}" data-value="${esc(o.value)}" aria-pressed="${String(current) === String(o.value)}">${esc(o.label)}</button>`)
+    .join('')}</div></div>`;
+}
+
+function filterChips(filters, contexts) {
+  return `
+    ${chipGroup('Contexte', 'context', [{ value: '', label: 'Tous' }, ...contexts.map((c) => ({ value: c, label: c }))], filters.context)}
+    ${chipGroup('Temps disponible', 'maxMinutes', [{ value: 0, label: 'Illimité' }, ...TIME_FILTERS.map((m) => ({ value: m, label: `≤ ${m} min` }))], filters.maxMinutes)}
+    ${chipGroup('Mon énergie', 'energy', [{ value: '', label: 'Toute' }, ...ENERGY_LEVELS.map((e) => ({ value: e, label: ENERGY_LABELS[e].replace('Énergie ', '') }))], filters.energy)}`;
+}
+
+// Un clic sur une pastille de filtre : met à jour les filtres partagés. Retourne vrai si le clic était une pastille.
+function handleFilterClick(target) {
+  const chip = target.closest('[data-filter]');
+  if (!chip) return false;
+  const { filter, value } = chip.dataset;
+  const filters = getFilters();
+  filters[filter] = filter === 'maxMinutes' ? Number(value) : value;
+  setFilters(filters);
+  return true;
 }
 
 applyTheme();
@@ -191,6 +372,6 @@ document.addEventListener('DOMContentLoaded', () => {
   applyTheme();
   renderBottomNav();
   registerServiceWorker();
-  openCaptureFromUrl();
+  handleUrlActions();
   ensurePersistentStorage();
 });
