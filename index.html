@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Accueil · GTD</title>
+  <meta name="theme-color" content="#3b5bdb">
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="top">
+    <h1>GTD</h1>
+    <p id="today" class="muted"></p>
+  </header>
+  <main>
+    <div id="alerts"></div>
+    <h2>Mon système</h2>
+    <div class="grid" id="tiles"></div>
+    <h2>Perspective</h2>
+    <div class="grid" id="more"></div>
+  </main>
+  <nav id="bottom-nav"></nav>
+  <script src="js/storage.js"></script>
+  <script src="js/gtd.js"></script>
+  <script src="js/app.js"></script>
+  <script src="js/ui-home.js"></script>
+</body>
+</html>
