@@ -62,7 +62,7 @@ document.addEventListener('click', (e) => {
   const row = e.target.closest('#now li[data-id]');
   if (row && e.target.closest('[data-complete]')) {
     try {
-      runWithUndo(completeMessage, () => completeAction(row.dataset.id));
+      completeFlow(row.dataset.id);
     } catch (err) {
       showToast(err.message);
     }

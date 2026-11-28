@@ -8,6 +8,7 @@ const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
 const MAX_IMPORT_ITEMS = 20000;
 const MAX_IMPORT_PROJECTS = 5000;
 const MAX_IMPORT_HORIZONS = 500;
+const MAX_IMPORT_TEMPLATES = 200;
 
 const STORAGE_KEYS = {
   ITEMS: 'gtd_items',
@@ -15,9 +16,10 @@ const STORAGE_KEYS = {
   HORIZONS: 'gtd_horizons',
   SETTINGS: 'gtd_settings',
   REVIEWS: 'gtd_reviews',
+  TEMPLATES: 'gtd_templates',
   SYNC: 'gtd_sync', // identifiants du serveur de synchronisation : jamais exportés ni transférés
 };
-const DATA_KEYS = [STORAGE_KEYS.ITEMS, STORAGE_KEYS.PROJECTS, STORAGE_KEYS.HORIZONS, STORAGE_KEYS.SETTINGS, STORAGE_KEYS.REVIEWS];
+const DATA_KEYS = [STORAGE_KEYS.ITEMS, STORAGE_KEYS.PROJECTS, STORAGE_KEYS.HORIZONS, STORAGE_KEYS.SETTINGS, STORAGE_KEYS.REVIEWS, STORAGE_KEYS.TEMPLATES];
 
 const DEFAULT_CONTEXTS = ['@maison', '@ordinateur', '@téléphone', '@courses', '@bureau'];
 
@@ -127,6 +129,13 @@ function saveHorizons(list) {
   return writeJSON(STORAGE_KEYS.HORIZONS, list);
 }
 
+function getTemplates() {
+  return readList(STORAGE_KEYS.TEMPLATES);
+}
+function saveTemplates(list) {
+  return writeJSON(STORAGE_KEYS.TEMPLATES, list);
+}
+
 function getReviews() {
   const list = readJSON(STORAGE_KEYS.REVIEWS, []);
   return Array.isArray(list) ? list.filter(isIsoDate) : [];
@@ -137,6 +146,7 @@ function getSettings() {
     theme: 'auto',
     contexts: DEFAULT_CONTEXTS,
     horizonReviews: {},
+    templatesSeeded: false, // les modèles fournis ont déjà été copiés (ne pas les remettre après suppression)
     reviewDay: 5, // jour de la revue hebdomadaire (0 = dimanche … 6 = samedi) : vendredi
     reviewTime: '16:00',
     lastBackupAt: null,
@@ -208,12 +218,43 @@ function applyProjectEdit(id, patch) {
   return projects[idx];
 }
 
-// Termine une action. Si elle se répète, l'occurrence suivante est créée dans la même écriture.
-function completeAction(id) {
+// Termine une action ou une attente.
+// - Étape d'un cycle : avance le cycle (étape suivante créée, délai géré). Si l'étape pose une question, `answer` est
+//   obligatoire ({ option, result }) ; sinon une erreur de code 'answer' est levée pour que l'interface la demande.
+// - Action répétée : l'occurrence suivante est créée dans la même écriture.
+function completeAction(id, answer) {
   const items = getItems();
   const idx = items.findIndex((i) => i.id === id);
   if (idx < 0) throw new Error('Élément introuvable');
-  const { done, next } = completeWithRepeat(items[idx], todayISO());
+  const item = items[idx];
+  const today = todayISO();
+
+  if (Number.isInteger(item.flowStep)) {
+    const projects = getProjects();
+    const pidx = projects.findIndex((p) => p.id === item.projectId);
+    const project = projects[pidx];
+    if (project && project.flow && !project.flow.finished) {
+      const step = project.flow.steps[item.flowStep];
+      if (step && step.ask && !answer) {
+        const err = new Error('Une réponse est nécessaire pour terminer cette étape');
+        err.code = 'answer';
+        throw err;
+      }
+      const result = completeFlowStep(project, item, answer, today);
+      items[idx] = { ...item, status: 'done', doneAt: today, repeat: null };
+      if (result.nextItem) items.push(result.nextItem);
+      const previousProjects = getProjects();
+      projects[pidx] = result.project;
+      if (!saveProjects(projects)) throw new Error('Impossible d’enregistrer');
+      if (!saveItems(items)) {
+        saveProjects(previousProjects);
+        throw new Error('Impossible d’enregistrer');
+      }
+      return { done: items[idx], next: result.nextItem, flow: result.project.flow, finished: result.done };
+    }
+  }
+
+  const { done, next } = completeWithRepeat(item, today);
   items[idx] = done;
   if (next) items.push(next);
   if (!saveItems(items)) throw new Error('Impossible d’enregistrer');
@@ -324,6 +365,7 @@ function collectExportData() {
     items: getItems(),
     projects: getProjects(),
     horizons: getHorizons(),
+    templates: getTemplates(),
     settings: getSettings(),
     reviews: getReviews(),
   };
@@ -380,6 +422,7 @@ function migrateImportData(data) {
   if (migrated.items === undefined) migrated.items = [];
   if (migrated.projects === undefined) migrated.projects = [];
   if (migrated.horizons === undefined) migrated.horizons = [];
+  if (migrated.templates === undefined) migrated.templates = [];
   if (migrated.reviews === undefined) migrated.reviews = [];
   return migrated;
 }
@@ -398,6 +441,7 @@ function validateImportData(data) {
   if (!Array.isArray(d.items) || d.items.length > MAX_IMPORT_ITEMS) throw new Error('Éléments invalides');
   if (!Array.isArray(d.projects) || d.projects.length > MAX_IMPORT_PROJECTS) throw new Error('Projets invalides');
   if (!Array.isArray(d.horizons) || d.horizons.length > MAX_IMPORT_HORIZONS) throw new Error('Horizons invalides');
+  if (!Array.isArray(d.templates) || d.templates.length > MAX_IMPORT_TEMPLATES) throw new Error('Modèles invalides');
   if (!Array.isArray(d.reviews) || d.reviews.length > 5000 || d.reviews.some((r) => !isIsoDate(r))) throw new Error('Revues invalides');
 
   const ids = new Set();
@@ -414,6 +458,12 @@ function validateImportData(data) {
     if (typeof p.title !== 'string' || !p.title.trim() || p.title.length > MAX_TITLE) throw new Error('Titre de projet invalide');
     if (!PROJECT_STATUSES.includes(p.status)) throw new Error('Statut de projet invalide');
     if (!optionalString(p.outcome, 1000)) throw new Error('Résultat attendu invalide');
+    if (p.flow !== undefined && p.flow !== null) cleanFlow(p.flow);
+  }
+  for (const t of d.templates) {
+    if (!isPlainObject(t)) throw new Error('Modèle invalide');
+    unique(t.id);
+    cleanTemplate(t); // lève une erreur précise (« Étape 2 : … »)
   }
   const horizonIds = new Set();
   for (const h of d.horizons) {
@@ -437,6 +487,10 @@ function validateImportData(data) {
     if (i.timeMin !== null && i.timeMin !== undefined && (!Number.isInteger(i.timeMin) || i.timeMin < 1 || i.timeMin > 1440)) throw new Error('Durée invalide');
     if (i.energy !== null && i.energy !== undefined && !ENERGY_LEVELS.includes(i.energy)) throw new Error('Énergie invalide');
     if (i.projectId && !projectIds.has(i.projectId)) throw new Error('Projet introuvable');
+    if (i.flowStep !== undefined && i.flowStep !== null) {
+      const owner = d.projects.find((p) => p.id === i.projectId);
+      if (!Number.isInteger(i.flowStep) || i.flowStep < 0 || !owner || !owner.flow || i.flowStep >= owner.flow.steps.length) throw new Error('Étape de cycle invalide');
+    }
     try {
       cleanRepeat(i.repeat);
     } catch (e) {
@@ -472,6 +526,7 @@ function buildImportPreview(data) {
     inbox: v.items.filter((i) => i.status === 'inbox').length,
     projects: v.projects.length,
     horizons: v.horizons.length,
+    templates: v.templates.length,
     reviews: v.reviews.length,
     legacy: data.schemaVersion === undefined,
   };
@@ -519,6 +574,7 @@ function applyImportData(data) {
     if (!writeJSON(STORAGE_KEYS.PROJECTS, data.projects)) throw new Error('Impossible d’enregistrer les projets');
     if (!writeJSON(STORAGE_KEYS.HORIZONS, data.horizons)) throw new Error('Impossible d’enregistrer les horizons');
     if (!writeJSON(STORAGE_KEYS.REVIEWS, data.reviews)) throw new Error('Impossible d’enregistrer les revues');
+    if (!writeJSON(STORAGE_KEYS.TEMPLATES, data.templates)) throw new Error('Impossible d’enregistrer les modèles');
     if (data.settings !== undefined && !writeJSON(STORAGE_KEYS.SETTINGS, data.settings)) throw new Error('Impossible d’enregistrer les réglages');
     return true;
   } catch (e) {
@@ -775,4 +831,62 @@ async function syncPull({ fetchImpl } = {}) {
 function applySyncPull(pull) {
   importData(pull.json);
   saveSyncConfig({ ...getSyncConfig(), etag: pull.etag, remoteStamp: pull.stamp, lastSyncAt: new Date().toISOString() });
+}
+
+// --- Modèles et cycles --------------------------------------------------------------------------------
+
+// Copie les modèles fournis dans les données de l'utilisateur la première fois seulement.
+function ensureDefaultTemplates() {
+  const settings = getSettings();
+  if (settings.templatesSeeded) return getTemplates();
+  const now = new Date().toISOString();
+  const seeded = builtinTemplates().map((t) => ({ id: newId('t'), createdAt: now, ...cleanTemplate(t) }));
+  const all = [...getTemplates(), ...seeded];
+  if (!saveTemplates(all)) throw new Error('Impossible d’enregistrer les modèles');
+  saveSettings({ ...getSettings(), templatesSeeded: true });
+  return all;
+}
+
+// Crée ou met à jour un modèle. Les projets déjà démarrés gardent leur propre copie des étapes.
+function saveTemplate(draft) {
+  const clean = cleanTemplate(draft);
+  const templates = getTemplates();
+  const idx = draft.id ? templates.findIndex((t) => t.id === draft.id) : -1;
+  if (idx >= 0) templates[idx] = { ...templates[idx], ...clean };
+  else templates.push({ id: newId('t'), createdAt: new Date().toISOString(), ...clean });
+  if (!saveTemplates(templates)) throw new Error('Impossible d’enregistrer');
+  return idx >= 0 ? templates[idx] : templates[templates.length - 1];
+}
+
+function removeTemplate(id) {
+  const templates = getTemplates();
+  const next = templates.filter((t) => t.id !== id);
+  if (next.length === templates.length) throw new Error('Modèle introuvable');
+  if (!saveTemplates(next)) throw new Error('Impossible d’enregistrer');
+}
+
+// Démarre un projet à cycle depuis un modèle : le projet puis l'élément de sa première étape, avec retour arrière.
+function startFlow(templateId, title) {
+  const template = getTemplates().find((t) => t.id === templateId);
+  if (!template) throw new Error('Modèle introuvable');
+  const { project, item } = createFlowProject(template, title, todayISO());
+  const projects = getProjects();
+  if (!saveProjects([...projects, project])) throw new Error('Impossible d’enregistrer');
+  if (!saveItems([...getItems(), item])) {
+    saveProjects(projects);
+    throw new Error('Impossible d’enregistrer');
+  }
+  return { project, item };
+}
+
+// Recrée l'élément de l'étape en cours si on l'a supprimé ou renvoyé dans la boîte : le projet n'est plus bloqué.
+function resumeFlow(projectId) {
+  const project = getProjects().find((p) => p.id === projectId);
+  if (!project || !project.flow || project.flow.finished) throw new Error('Ce projet n’a pas de cycle en cours');
+  const items = getItems();
+  const open = items.some((i) => i.projectId === projectId && i.flowStep === project.flow.step && (i.status === 'next' || i.status === 'waiting'));
+  if (open) return null;
+  const item = flowStepItem(project, todayISO());
+  if (!saveItems([...items, item])) throw new Error('Impossible d’enregistrer');
+  return item;
 }

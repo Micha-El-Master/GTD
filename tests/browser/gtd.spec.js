@@ -13,7 +13,7 @@ test.afterEach(async ({ page }) => {
   expect(page.errors).toEqual([]);
 });
 
-const PAGES = ['index', 'inbox', 'actions', 'projects', 'lists', 'horizons', 'review', 'settings'];
+const PAGES = ['index', 'inbox', 'actions', 'projects', 'lists', 'horizons', 'review', 'settings', 'templates'];
 
 test('chaque page s’affiche sans déborder de l’écran', async ({ page }) => {
   for (const name of PAGES) {

@@ -12,6 +12,7 @@ Même pile et mêmes stratégies que [homefit-coach](https://github.com/Micha-El
 - **Organisation** : actions filtrables par contexte, temps et énergie (jamais de priorité automatique ; une action sans durée ou sans énergie n'est jamais masquée), projets (une prochaine action obligatoire), en attente (relance après 14 jours), un jour / peut-être (réexamen tous les 30 jours), référence, **terminées** (par jour, compteur de la semaine, rouvrir, purge au-delà de 90 jours).
 - **Modifier** : chaque action, attente, élément « un jour » et projet se modifie dans une feuille (titre, **notes avec liens cliquables**, contexte, durée, énergie, échéance, projet, domaine / objectif).
 - **Récurrence** : une action peut se répéter (jours, semaines, mois, années). La terminer crée la suivante à la prochaine date, calculée sans dérive (31 janvier + 1 mois = 28 février, puis 31 mars).
+- **Cycles (modèles de projet)** : décrivez une fois une suite d'étapes qui se répète (actions ou attentes) ; chaque étape terminée fait apparaître la suivante. Une étape peut poser une **question** (« même partie ? », « bons résultats ? ») dont chaque réponse renvoie vers une étape, relance un nouveau tour ou une nouvelle partie, ou termine le projet, et demander un **résultat** (une note). Un **délai** court de la fin d'une étape à la fin d'une autre : les étapes concernées reçoivent l'échéance, le jour restant s'affiche (⏱ J-2), et l'appli compte les tours où le délai a été respecté. Le modèle « Enseignement continu » est fourni (audio reçu → écouter → noter → résumé envoyé en 3 jours, puis nouveau tour ou test, résultats, partie suivante) ; vous pouvez le modifier ou créer les vôtres. Les projets déjà démarrés gardent leur copie des étapes.
 - **Annuler** : terminer, supprimer, clarifier, modifier ou purger affiche un bouton « Annuler » pendant quelques secondes.
 - **Saisie protégée** : capturer une idée ne réinitialise jamais un formulaire en cours de saisie.
 - **Horizons de focus** : domaines de responsabilité, objectifs à 1-2 ans, vision à 3-5 ans, raison d'être. Rythme de relecture propre à chaque niveau, projets rattachables à un domaine et à un objectif.
@@ -31,14 +32,15 @@ Même pile et mêmes stratégies que [homefit-coach](https://github.com/Micha-El
 
 | Fichier | Rôle |
 |---|---|
-| `js/gtd.js` | Logique GTD pure : clarification, édition, récurrence, filtres, historique, santé des projets, revue, horizons. Aucun accès au navigateur. |
+| `js/gtd.js` | Logique GTD pure : clarification, édition, récurrence, filtres, historique, santé des projets, revue, horizons, cycles (modèles, étapes, questions, délai). Aucun accès au navigateur. |
 | `js/storage.js` | LocalStorage (clés `gtd_*`), dates, export / import / transfert, copie de sécurité, agenda `.ics`, synchronisation WebDAV. |
 | `js/app.js` | Thème, barre du bas, feuilles modales, capture et partage, annulation, rendu protégé, filtres partagés, service worker. |
 | `js/edit.js` | Feuilles de modification d'un élément et d'un projet. |
+| `js/ui-templates.js` | Page des modèles de projet : liste, démarrage d'un cycle, éditeur d'étapes, de questions et de délai. |
 | `js/ui-*.js` | Une page = un fichier d'interface. |
 | `sw.js` | Cache hors-ligne (réseau d'abord, cache en repli). Incrémenter `CACHE_NAME` à chaque changement d'assets. |
 
-Modèle : un **élément** (`status` : `inbox`, `next`, `waiting`, `someday`, `reference`, `done` ; `notes`, `repeat`…), des **projets**, des **entrées d'horizon**, une liste de **dates de revue**, des **réglages**. Le format de sauvegarde porte `schemaVersion`. Les identifiants de synchronisation vivent dans une clé à part (`gtd_sync`), hors sauvegarde.
+Modèle : un **élément** (`status` : `inbox`, `next`, `waiting`, `someday`, `reference`, `done` ; `notes`, `repeat`…), des **projets** (avec, pour un cycle, leur état `flow`), des **modèles**, des **entrées d'horizon**, une liste de **dates de revue**, des **réglages**. Le format de sauvegarde porte `schemaVersion`. Les identifiants de synchronisation vivent dans une clé à part (`gtd_sync`), hors sauvegarde.
 
 ## Mise en ligne (GitHub Pages)
 

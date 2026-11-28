@@ -4,6 +4,21 @@ function horizonTitle(horizons, id) {
   return h ? h.title : '';
 }
 
+// État d'un projet à cycle : partie, tour, étape, délai, respect du délai, résultats.
+function flowBlock(project, today) {
+  if (!project.flow) return '';
+  const f = flowSummary(project.flow, today);
+  let deadline = '';
+  if (f.deadline) {
+    const when = f.daysLeft > 1 ? `${f.daysLeft} jours restants` : f.daysLeft === 1 ? 'demain' : f.daysLeft === 0 ? 'aujourd’hui' : `en retard de ${-f.daysLeft} jour${f.daysLeft < -1 ? 's' : ''}`;
+    deadline = `<p><strong>⏱ À rendre avant le ${esc(formatDateFr(f.deadline))}</strong> · ${when}</p>`;
+  }
+  const t = project.flow.timer;
+  const respected = f.cycles ? `<p class="muted">Délai de ${t ? t.days : ''} jours respecté : ${f.onTime} tour${f.onTime > 1 ? 's' : ''} sur ${f.cycles}</p>` : '';
+  const results = f.results.length ? `<p class="muted">Résultats : ${f.results.slice(-6).map((r) => `partie ${r.part} : ${esc(r.value)}`).join(' · ')}</p>` : '';
+  return `<div class="flow small"><p>🔄 <strong>${esc(f.label)}</strong> · étape ${f.step}/${f.total} : ${esc(f.stepTitle)}</p>${deadline}${respected}${results}</div>`;
+}
+
 function renderProjects() {
   const today = todayISO();
   const data = loadData();
@@ -23,7 +38,9 @@ function renderProjects() {
       <div class="row between" style="margin-top:4px">${stalled ? '<span class="badge warn">Bloqué : aucune prochaine action</span>' : `<span class="badge">${nextCount} action${nextCount > 1 ? 's' : ''}${waitingCount ? ` · ${waitingCount} en attente` : ''}</span>`}</div>
       ${p.outcome ? `<p class="muted small" style="margin:4px 0">Résultat voulu : ${esc(p.outcome)}</p>` : ''}
       ${tags ? `<p class="muted small" style="margin:4px 0">${tags}</p>` : ''}
-      ${mine.length ? `<ul class="list">${mine.map((i) => `<li data-id="${esc(i.id)}">${i.status === 'next' ? `<button type="button" class="check" data-complete aria-label="Terminer : ${esc(i.title)}">○</button>` : '<span class="check" aria-hidden="true" style="display:flex;align-items:center;justify-content:center">⏳</span>'}<div class="body"><div class="title">${esc(i.title)}</div><div class="muted small">${i.status === 'waiting' ? `en attente de ${esc(i.waitingFor)}` : actionMeta(i, today)}</div>${notesHtml(i)}</div><div class="row-actions"><button type="button" class="small" data-edit-item aria-label="Modifier : ${esc(i.title)}" title="Modifier">✎</button></div></li>`).join('')}</ul>` : ''}
+      ${flowBlock(p, today)}
+      ${stalled && p.flow ? '<button type="button" class="small primary" data-resume-flow>Reprendre le cycle à l’étape en cours</button>' : ''}
+      ${mine.length ? `<ul class="list">${mine.map((i) => `<li data-id="${esc(i.id)}">${i.status === 'next' ? `<button type="button" class="check" data-complete aria-label="Terminer : ${esc(i.title)}">○</button>` : (Number.isInteger(i.flowStep) ? `<button type="button" class="small primary" data-complete aria-label="Reçu : ${esc(i.title)}">Reçu</button>` : '<span class="check" aria-hidden="true" style="display:flex;align-items:center;justify-content:center">⏳</span>')}<div class="body"><div class="title">${esc(i.title)}</div><div class="muted small">${i.status === 'waiting' ? `en attente de ${esc(i.waitingFor)}` : actionMeta(i, today)}</div>${notesHtml(i)}</div><div class="row-actions"><button type="button" class="small" data-edit-item aria-label="Modifier : ${esc(i.title)}" title="Modifier">✎</button></div></li>`).join('')}</ul>` : ''}
       <form data-add-action class="row" style="margin-top:8px" novalidate>
         <label class="visually-hidden" for="a-${esc(p.id)}">Nouvelle action pour ${esc(p.title)}</label>
         <input id="a-${esc(p.id)}" name="title" type="text" maxlength="${MAX_TITLE}" placeholder="Prochaine action (verbe + objet)" autocomplete="off" style="flex:1;min-width:140px">
@@ -37,6 +54,7 @@ function renderProjects() {
   };
 
   document.getElementById('main').innerHTML = `
+    <p><a class="btn" href="templates.html">📋 Modèles de projet (cycles à répéter)</a></p>
     ${health.length ? health.map(card).join('') : '<div class="empty"><p>Aucun projet actif.</p><p>Un projet naît à la clarification d’un élément qui demande plusieurs actions, ou ci-dessous.</p></div>'}
     ${parked.length ? `<h2>Un jour / peut-être</h2>${parked.map((p) => `<div class="card" data-project="${esc(p.id)}"><div class="row between"><span>${esc(p.title)}</span><button type="button" class="small" data-activate>Réactiver</button></div></div>`).join('')}` : ''}
     <details class="card"><summary>➕ Nouveau projet</summary>
@@ -87,9 +105,11 @@ document.addEventListener('submit', (e) => {
 document.addEventListener('click', (e) => {
   const holder = e.target.closest('[data-project]');
   try {
-    if (e.target.closest('[data-complete]')) {
+    if (holder && e.target.closest('[data-resume-flow]')) {
+      runWithUndo('Étape en cours recréée', () => resumeFlow(holder.dataset.project));
+    } else if (e.target.closest('[data-complete]')) {
       const row = e.target.closest('li[data-id]');
-      runWithUndo(completeMessage, () => completeAction(row.dataset.id));
+      completeFlow(row.dataset.id);
     } else if (holder && e.target.closest('[data-finish]')) {
       const open = getItems().filter((i) => i.projectId === holder.dataset.project && (i.status === 'next' || i.status === 'waiting')).length;
       if (open && !confirm(`Ce projet a encore ${open} action${open > 1 ? 's' : ''} ouverte${open > 1 ? 's' : ''}. Les terminer avec le projet ?`)) return;
@@ -99,7 +119,8 @@ document.addEventListener('click', (e) => {
         // Les actions répétées ne se re-créent pas : terminer le projet les termine pour de bon.
         const items = getItems().map((i) => (i.projectId === pid && (i.status === 'next' || i.status === 'waiting') ? { ...i, status: 'done', doneAt: today, repeat: null } : i));
         if (!saveItems(items)) throw new Error('Impossible d’enregistrer');
-        updateProject(pid, { status: 'done', doneAt: today });
+        const project = getProjects().find((x) => x.id === pid);
+        updateProject(pid, { status: 'done', doneAt: today, ...(project && project.flow ? { flow: { ...project.flow, finished: true } } : {}) });
       });
     } else if (holder && e.target.closest('[data-park]')) {
       runWithUndo('Projet mis de côté', () => updateProject(holder.dataset.project, { status: 'someday' }));
