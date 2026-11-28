@@ -687,3 +687,33 @@ function daysLeftLabel(item, today) {
   if (n < 0) return null; // déjà signalé « échu »
   return n === 0 ? 'aujourd’hui' : n === 1 ? 'demain' : `J-${n}`;
 }
+
+// --- Suppression d'un projet -----------------------------------------------------------------------------
+// Une action ne peut pas pointer vers un projet supprimé : on décide de leur sort.
+//  - 'all'    : le projet et toutes ses actions sont supprimés
+//  - 'detach' : les actions restent, sans projet (les terminées restent dans l'historique)
+//  - 'inbox'  : les actions en cours repassent dans la boîte pour être clarifiées ; les terminées restent dans l'historique
+const DELETE_MODES = ['all', 'detach', 'inbox'];
+
+function applyProjectDeletion(items, projectId, mode) {
+  if (!DELETE_MODES.includes(mode)) throw new Error('Choix de suppression inconnu');
+  const out = [];
+  for (const item of items) {
+    if (item.projectId !== projectId) {
+      out.push(item);
+      continue;
+    }
+    if (mode === 'all') continue;
+    const inProgress = item.status === 'next' || item.status === 'waiting' || item.status === 'someday';
+    out.push(mode === 'inbox' && inProgress ? sendBackToInbox(item) : { ...item, projectId: null, flowStep: null });
+  }
+  return out;
+}
+
+// Ce qu'un projet contient : actions en cours, terminées, autres (référence).
+function projectContents(items, projectId) {
+  const mine = items.filter((i) => i.projectId === projectId);
+  const open = mine.filter((i) => i.status === 'next' || i.status === 'waiting' || i.status === 'someday').length;
+  const done = mine.filter((i) => i.status === 'done').length;
+  return { open, done, other: mine.length - open - done, total: mine.length };
+}

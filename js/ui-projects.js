@@ -19,13 +19,15 @@ function flowBlock(project, today) {
   return `<div class="flow small"><p>🔄 <strong>${esc(f.label)}</strong> · étape ${f.step}/${f.total} : ${esc(f.stepTitle)}</p>${deadline}${respected}${results}</div>`;
 }
 
+let doneOpen = false; // la section « terminés » reste ouverte pendant qu'on y travaille
+
 function renderProjects() {
   const today = todayISO();
   const data = loadData();
   const { items, projects, horizons } = data;
   const health = projectHealth(projects, items);
   const parked = projects.filter((p) => p.status === 'someday');
-  const doneCount = projects.filter((p) => p.status === 'done').length;
+  const finished = projects.filter((p) => p.status === 'done').sort((a, b) => ((b.doneAt || '') < (a.doneAt || '') ? -1 : 1));
   const areas = horizons.filter((h) => h.level === 'areas');
   const goals = horizons.filter((h) => h.level === 'goals');
   const pick = (label, name, list) => (list.length ? `<label for="np-${name}">${label}</label><select id="np-${name}" name="${name}"><option value="">—</option>${list.map((h) => `<option value="${esc(h.id)}">${esc(h.title)}</option>`).join('')}</select>` : '');
@@ -49,6 +51,7 @@ function renderProjects() {
       <div class="row" style="margin-top:8px">
         <button type="button" class="small" data-finish>Terminer le projet</button>
         <button type="button" class="small" data-park>Un jour / peut-être</button>
+        <button type="button" class="small danger" data-delete-project aria-label="Supprimer le projet ${esc(p.title)}">Supprimer</button>
       </div>
     </div>`;
   };
@@ -56,7 +59,7 @@ function renderProjects() {
   document.getElementById('main').innerHTML = `
     <p><a class="btn" href="templates.html">📋 Modèles de projet (cycles à répéter)</a></p>
     ${health.length ? health.map(card).join('') : '<div class="empty"><p>Aucun projet actif.</p><p>Un projet naît à la clarification d’un élément qui demande plusieurs actions, ou ci-dessous.</p></div>'}
-    ${parked.length ? `<h2>Un jour / peut-être</h2>${parked.map((p) => `<div class="card" data-project="${esc(p.id)}"><div class="row between"><span>${esc(p.title)}</span><button type="button" class="small" data-activate>Réactiver</button></div></div>`).join('')}` : ''}
+    ${parked.length ? `<h2>Un jour / peut-être</h2>${parked.map((p) => `<div class="card" data-project="${esc(p.id)}"><div class="row between"><span>${esc(p.title)}</span><span class="row-actions"><button type="button" class="small" data-activate>Réactiver</button><button type="button" class="small danger" data-delete-project aria-label="Supprimer le projet ${esc(p.title)}">Supprimer</button></span></div></div>`).join('')}` : ''}
     <details class="card"><summary>➕ Nouveau projet</summary>
       <form data-new-project novalidate>
         <label for="np-title">Nom du projet</label><input id="np-title" name="title" type="text" maxlength="${MAX_TITLE}" autocomplete="off">
@@ -67,8 +70,50 @@ function renderProjects() {
         <button type="submit" class="primary block">Créer le projet</button>
       </form>
     </details>
-    ${doneCount ? `<p class="muted small">${doneCount} projet${doneCount > 1 ? 's' : ''} terminé${doneCount > 1 ? 's' : ''}.</p>` : ''}`;
+    ${finished.length ? `<details class="card" id="done-projects" ${doneOpen ? 'open' : ''}><summary>Projets terminés (${finished.length})</summary>
+      ${finished.map((p) => `<div class="card" data-project="${esc(p.id)}">
+        <div><strong>${esc(p.title)}</strong></div>
+        <p class="muted small" style="margin:4px 0">${p.doneAt ? `Terminé le ${esc(formatDateFr(p.doneAt, false))}` : 'Terminé'}${p.flow ? ` · cycle arrêté à la partie ${p.flow.part}${p.flow.results.length ? ` · ${p.flow.results.length} résultat${p.flow.results.length > 1 ? 's' : ''}` : ''}` : ''}</p>
+        <div class="row"><button type="button" class="small" data-reopen-project>Rouvrir</button><button type="button" class="small danger" data-delete-project aria-label="Supprimer le projet ${esc(p.title)}">Supprimer</button></div>
+      </div>`).join('')}
+    </details>` : ''}`;
 }
+
+// Supprimer un projet : l'utilisateur décide du sort de ses actions (garder, boîte, tout supprimer), avec « Annuler » ensuite.
+function openDeleteProject(id) {
+  const project = getProjects().find((p) => p.id === id);
+  if (!project) return;
+  const c = projectContents(getItems(), id);
+  const cycle = project.flow ? `<p class="muted small">Son cycle (partie ${project.flow.part}, tour ${project.flow.round}) est supprimé avec lui ; le modèle reste disponible.</p>` : '';
+  const done = (message) => () => message;
+  if (c.total === 0) {
+    openSheet({
+      title: `Supprimer « ${project.title} » ?`,
+      html: `<p class="muted">Ce projet ne contient aucune action.</p>${cycle}`,
+      submitLabel: 'Supprimer le projet',
+      onSubmit: () => { runWithUndo(done('Projet supprimé'), () => deleteProject(id, 'all')); },
+    });
+    return;
+  }
+  const plural = (n, word) => `${n} ${word}${n > 1 ? 's' : ''}`;
+  const choices = [
+    ['detach', 'Garder les actions, sans projet', 'Elles restent dans vos listes ; les terminées restent dans l’historique.', false],
+    ['inbox', `Renvoyer ${plural(c.open, 'action')} en cours dans la boîte`, 'Pour les clarifier à nouveau.', c.open === 0],
+    ['all', `Tout supprimer (${plural(c.total, 'élément')})`, 'Le projet et toutes ses actions, y compris celles déjà terminées.', false],
+  ];
+  openSheet({
+    title: `Supprimer « ${project.title} » ?`,
+    html: `<p class="muted small">${plural(c.open, 'action')} en cours, ${plural(c.done, 'terminée')}.</p>${cycle}
+      <div class="stack" role="radiogroup" aria-label="Sort des actions">${choices.map(([value, label, hint, disabled], i) => `<label class="radio"><input type="radio" name="mode" value="${value}"${i === 0 ? ' checked' : ''}${disabled ? ' disabled' : ''}><span>${esc(label)}<br><span class="muted small">${esc(hint)}</span></span></label>`).join('')}</div>`,
+    submitLabel: 'Supprimer le projet',
+    onSubmit: (v) => {
+      const mode = v.mode || 'detach';
+      runWithUndo(() => ({ all: `Projet et ${plural(c.total, 'élément')} supprimés`, detach: 'Projet supprimé · actions gardées', inbox: `Projet supprimé · ${plural(c.open, 'action')} dans la boîte` }[mode]), () => deleteProject(id, mode));
+    },
+  });
+}
+
+document.addEventListener('toggle', (e) => { if (e.target.id === 'done-projects') doneOpen = e.target.open; }, true);
 
 document.addEventListener('submit', (e) => {
   const addForm = e.target.closest('[data-add-action]');
@@ -105,7 +150,11 @@ document.addEventListener('submit', (e) => {
 document.addEventListener('click', (e) => {
   const holder = e.target.closest('[data-project]');
   try {
-    if (holder && e.target.closest('[data-resume-flow]')) {
+    if (holder && e.target.closest('[data-delete-project]')) {
+      openDeleteProject(holder.dataset.project);
+    } else if (holder && e.target.closest('[data-reopen-project]')) {
+      runWithUndo('Projet rouvert', () => reopenProject(holder.dataset.project));
+    } else if (holder && e.target.closest('[data-resume-flow]')) {
       runWithUndo('Étape en cours recréée', () => resumeFlow(holder.dataset.project));
     } else if (e.target.closest('[data-complete]')) {
       const row = e.target.closest('li[data-id]');
