@@ -39,6 +39,7 @@ function createItem(title, now = new Date()) {
     waitingSince: null,
     dueDate: null,
     reviewAt: null,
+    repeat: null,
     createdAt: now.toISOString(),
     doneAt: null,
   };
@@ -84,6 +85,35 @@ function cleanEnergy(value) {
   if (value === null || value === undefined || value === '') return null;
   if (!ENERGY_LEVELS.includes(value)) throw new Error('Énergie invalide');
   return value;
+}
+
+function cleanNotes(value) {
+  if (value === null || value === undefined) return '';
+  if (typeof value !== 'string') throw new Error('Notes invalides');
+  return value.trim().slice(0, 5000);
+}
+
+// Répétition : null, ou { unit: 'day' | 'week' | 'month' | 'year', every: 1 à 365 }.
+const REPEAT_UNITS = ['day', 'week', 'month', 'year'];
+const REPEAT_LABELS = {
+  day: ['chaque jour', (n) => `tous les ${n} jours`],
+  week: ['chaque semaine', (n) => `toutes les ${n} semaines`],
+  month: ['chaque mois', (n) => `tous les ${n} mois`],
+  year: ['chaque année', (n) => `tous les ${n} ans`],
+};
+
+function cleanRepeat(value) {
+  if (value === null || value === undefined || value === '') return null;
+  if (typeof value !== 'object' || !REPEAT_UNITS.includes(value.unit)) throw new Error('Répétition invalide');
+  const every = Number(value.every === undefined ? 1 : value.every);
+  if (!Number.isInteger(every) || every < 1 || every > 365) throw new Error('Répétition invalide');
+  return { unit: value.unit, every };
+}
+
+function repeatLabel(repeat) {
+  if (!repeat || !REPEAT_LABELS[repeat.unit]) return '';
+  const [single, many] = REPEAT_LABELS[repeat.unit];
+  return repeat.every === 1 ? single : many(repeat.every);
 }
 
 function cleanDate(value) {
@@ -238,6 +268,7 @@ function summarize(data, today) {
     reviewDue: reviewDue(reviews, today),
     lastReview: lastReviewDate(reviews),
     reviewStreak: reviewStreak(reviews, today),
+    doneThisWeek: doneStats(items, today).thisWeek,
   };
 }
 
@@ -286,4 +317,124 @@ function buildReview(data, today) {
   ];
   const withState = steps.map((s) => ({ ...s, ok: s.manual ? null : s.count === 0 }));
   return { steps: withState, ready: withState.every((s) => s.manual || s.ok) };
+}
+
+// --- Édition -------------------------------------------------------------------------------------
+
+// Applique des modifications à un élément. Seuls les champs présents dans `patch` changent ; tout est validé.
+function editItem(item, patch, projects = []) {
+  const next = { ...item };
+  if ('title' in patch) {
+    const t = cleanText(patch.title);
+    if (!t) throw new Error('Un titre est requis');
+    next.title = t;
+  }
+  if ('notes' in patch) next.notes = cleanNotes(patch.notes);
+  if ('context' in patch) next.context = cleanContext(patch.context);
+  if ('timeMin' in patch) next.timeMin = cleanMinutes(patch.timeMin);
+  if ('energy' in patch) next.energy = cleanEnergy(patch.energy);
+  if ('dueDate' in patch) next.dueDate = cleanDate(patch.dueDate);
+  if ('reviewAt' in patch) next.reviewAt = cleanDate(patch.reviewAt);
+  if ('projectId' in patch) {
+    const id = patch.projectId || null;
+    if (id && !projects.some((p) => p.id === id && p.status !== 'done')) throw new Error('Projet introuvable');
+    next.projectId = id;
+  }
+  if ('waitingFor' in patch) {
+    const who = cleanText(patch.waitingFor, 80);
+    if (item.status === 'waiting' && !who) throw new Error('Indiquez qui vous attendez');
+    next.waitingFor = who || null;
+  }
+  if ('repeat' in patch) {
+    next.repeat = cleanRepeat(patch.repeat);
+    if (next.repeat && next.status !== 'next') throw new Error('La répétition ne s’applique qu’aux actions suivantes');
+  }
+  return next;
+}
+
+// Modifie un projet : titre, résultat voulu, rattachement à un domaine (horizon « areas ») et à un objectif (« goals »).
+function editProject(project, patch, horizons = []) {
+  const next = { ...project };
+  if ('title' in patch) {
+    const t = cleanText(patch.title);
+    if (!t) throw new Error('Un titre est requis');
+    next.title = t;
+  }
+  if ('outcome' in patch) next.outcome = cleanText(patch.outcome, 1000);
+  const link = (field, level) => {
+    if (!(field in patch)) return;
+    const id = patch[field] || null;
+    if (id && !horizons.some((h) => h.id === id && h.level === level)) throw new Error('Horizon introuvable');
+    next[field] = id;
+  };
+  link('areaId', 'areas');
+  link('goalId', 'goals');
+  return next;
+}
+
+// --- Récurrence ----------------------------------------------------------------------------------
+
+// Prochaine échéance strictement après `today`, calculée depuis la date de base (sans dérive : jamais d'addition en chaîne).
+function nextOccurrence(base, repeat, today) {
+  const at = (k) => {
+    if (repeat.unit === 'day') return addDaysISO(base, k * repeat.every);
+    if (repeat.unit === 'week') return addDaysISO(base, k * 7 * repeat.every);
+    if (repeat.unit === 'month') return addMonthsISO(base, k * repeat.every);
+    return addMonthsISO(base, k * 12 * repeat.every);
+  };
+  let k = 1;
+  let date = at(k);
+  while (date <= today && k < 100000) {
+    k++;
+    date = at(k);
+  }
+  return date;
+}
+
+// Termine une action ; si elle se répète, renvoie aussi l'occurrence suivante (nouvel élément, mêmes réglages).
+function completeWithRepeat(item, today) {
+  const done = { ...item, status: 'done', doneAt: today, repeat: null };
+  if (item.status !== 'next' || !item.repeat) return { done, next: null };
+  const next = {
+    ...item,
+    id: newId('i'),
+    dueDate: nextOccurrence(item.dueDate || today, item.repeat, today),
+    createdAt: new Date().toISOString(),
+    doneAt: null,
+  };
+  return { done, next };
+}
+
+// --- Historique ----------------------------------------------------------------------------------
+
+function doneItems(items) {
+  return items.filter((i) => i.status === 'done').sort((a, b) => ((b.doneAt || '') < (a.doneAt || '') ? -1 : (b.doneAt || '') > (a.doneAt || '') ? 1 : 0));
+}
+
+function doneStats(items, today) {
+  const monday = mondayISO(today);
+  const lastMonday = addDaysISO(monday, -7);
+  const done = items.filter((i) => i.status === 'done' && isIsoDate(i.doneAt));
+  return {
+    total: done.length,
+    thisWeek: done.filter((i) => i.doneAt >= monday).length,
+    lastWeek: done.filter((i) => i.doneAt >= lastMonday && i.doneAt < monday).length,
+  };
+}
+
+// Éléments terminés groupés par jour, du plus récent au plus ancien.
+function groupDoneByDate(items) {
+  const groups = [];
+  for (const item of doneItems(items)) {
+    const date = isIsoDate(item.doneAt) ? item.doneAt : '';
+    const last = groups[groups.length - 1];
+    if (last && last.date === date) last.items.push(item);
+    else groups.push({ date, items: [item] });
+  }
+  return groups;
+}
+
+function staleDone(items, today, days = 90) {
+  const limit = addDaysISO(today, -days);
+  return items.filter((i) => i.status === 'done' && isIsoDate(i.doneAt) && i.doneAt < limit);
 }

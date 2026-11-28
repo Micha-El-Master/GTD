@@ -1,7 +1,10 @@
 let pendingImport = null; // JSON validé en attente de confirmation
+let pendingSync = null; // version du serveur téléchargée, en attente de confirmation
+const DAY_NAMES = ['dimanche', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi'];
 
 function renderSettings() {
   const settings = getSettings();
+  const sync = getSyncConfig();
   const backup = getLocalBackup();
   const since = daysSinceBackup();
   const sourceLabel = { import: 'avant un import', restore: 'avant une restauration', erase: 'avant un effacement' };
@@ -29,6 +32,30 @@ function renderSettings() {
         <input id="import-file" type="file" accept="application/json,.json" class="visually-hidden">
       </div>
       <div id="import-preview" role="status"></div>
+    </section>
+
+    <section class="card" id="rappels"><h2 style="margin-top:0">Rappels</h2>
+      <p class="muted small">Une appli sans serveur ne peut pas vous notifier quand elle est fermée. Le plus fiable : un rappel dans l’agenda de votre téléphone, qui sonne tout seul.</p>
+      <div class="row" style="align-items:flex-end">
+        <div style="flex:2;min-width:140px"><label for="review-day">Jour de la revue</label>
+          <select id="review-day">${DAY_NAMES.map((d, i) => `<option value="${i}"${settings.reviewDay === i ? ' selected' : ''}>${d}</option>`).join('')}</select></div>
+        <div style="flex:1;min-width:110px"><label for="review-time">Heure</label><input id="review-time" type="time" value="${esc(settings.reviewTime)}"></div>
+      </div>
+      <button type="button" class="block" style="margin-top:10px" data-review-ics>📅 Ajouter la revue hebdomadaire à mon agenda</button>
+      <p class="muted small">Pour une action avec échéance : ouvrez-la (✎ Modifier) puis « Agenda ».</p>
+    </section>
+
+    <section class="card" id="synchro"><h2 style="margin-top:0">Synchronisation (WebDAV)</h2>
+      <p class="muted small">Facultatif. Garde une copie sur votre propre serveur WebDAV (Nextcloud, etc.) pour passer d’un appareil à l’autre. Envoi et récupération sont toujours manuels : rien n’est fusionné ni écrasé sans votre accord.</p>
+      <form data-sync-form novalidate>
+        <label for="sync-url">Adresse du fichier</label><input id="sync-url" name="url" type="url" placeholder="https://exemple.fr/dav/gtd.json" value="${esc(sync.url)}" autocomplete="off">
+        <label for="sync-user">Utilisateur</label><input id="sync-user" name="user" type="text" value="${esc(sync.user)}" autocomplete="username">
+        <label for="sync-pass">Mot de passe</label><input id="sync-pass" name="pass" type="password" value="${esc(sync.pass)}" autocomplete="current-password">
+      </form>
+      <p class="muted small">Le mot de passe est conservé dans ce navigateur, sans chiffrement, et n’est jamais exporté. Préférez un mot de passe d’application. Le serveur doit autoriser les requêtes depuis ce site (CORS) ; l’adresse doit être en https.</p>
+      <p class="small">${sync.lastSyncAt ? `Dernière synchronisation : ${esc(new Date(sync.lastSyncAt).toLocaleString('fr-FR'))}.` : 'Jamais synchronisé.'}</p>
+      <div class="row"><button type="button" class="primary" data-sync-push>Envoyer</button><button type="button" data-sync-pull>Récupérer</button></div>
+      <div id="sync-status" role="status"></div>
     </section>
 
     <section class="card"><h2 style="margin-top:0">Transférer vers un autre appareil</h2>
@@ -75,7 +102,40 @@ function stagePreview(json) {
   }
 }
 
+function readSyncForm() {
+  const form = document.querySelector('[data-sync-form]');
+  const f = Object.fromEntries(new FormData(form).entries());
+  const old = getSyncConfig();
+  const url = String(f.url || '').trim();
+  // Changer d'adresse = autre serveur : on oublie ce qu'on savait de l'ancien.
+  const sameServer = url === old.url;
+  const next = { ...old, url, user: String(f.user || '').trim(), pass: String(f.pass || ''), etag: sameServer ? old.etag : null, remoteStamp: sameServer ? old.remoteStamp : null, lastSyncAt: sameServer ? old.lastSyncAt : null };
+  if (!saveSyncConfig(next)) throw new Error('Enregistrement impossible');
+  return next;
+}
+
+function syncSay(html) {
+  document.getElementById('sync-status').innerHTML = html;
+}
+
+function showSyncError(err) {
+  if (err.code === 'conflict') {
+    syncSay(`<div class="card warn" role="alert"><p>${esc(err.message)}</p><div class="row"><button type="button" data-sync-pull>Récupérer la version du serveur</button><button type="button" class="danger" data-sync-force>Forcer l’envoi</button></div></div>`);
+  } else {
+    syncSay(`<p class="card warn" role="alert">${esc(err.message)}</p>`);
+  }
+}
+
 document.addEventListener('change', (e) => {
+  if (e.target.id === 'review-day' || e.target.id === 'review-time') {
+    const settings = getSettings();
+    const day = Number(document.getElementById('review-day').value);
+    const time = document.getElementById('review-time').value;
+    if (/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) saveSettings({ ...settings, reviewDay: day, reviewTime: time });
+  }
+  if (e.target.closest('[data-sync-form]')) {
+    try { readSyncForm(); } catch (err) { showSyncError(err); }
+  }
   if (e.target.id === 'theme') {
     saveSettings({ ...getSettings(), theme: e.target.value });
     applyTheme();
@@ -119,6 +179,40 @@ document.addEventListener('click', async (e) => {
     } else if (t.closest('[data-cancel-import]')) {
       pendingImport = null;
       say('');
+    } else if (t.closest('[data-review-ics]')) {
+      downloadICS(buildReviewICS(getSettings(), appUrl()), 'gtd-revue-hebdomadaire.ics');
+      showToast('Fichier d’agenda téléchargé : ouvrez-le pour l’ajouter');
+    } else if (t.closest('[data-sync-push]') || t.closest('[data-sync-force]')) {
+      const force = !!t.closest('[data-sync-force]');
+      if (force && !confirm('Remplacer la version du serveur par celle de cet appareil ?')) return;
+      readSyncForm();
+      syncSay('<p class="muted">Envoi en cours…</p>');
+      try {
+        await syncPush({ force });
+        syncSay('<p class="card status-ok" role="status">Envoyé ✓</p>');
+        renderSettingsKeepStatus();
+      } catch (err) {
+        showSyncError(err);
+      }
+    } else if (t.closest('[data-sync-pull]')) {
+      readSyncForm();
+      syncSay('<p class="muted">Récupération en cours…</p>');
+      try {
+        pendingSync = await syncPull();
+        syncSay(previewHtml(pendingSync.preview).replace('data-confirm-import', 'data-confirm-sync').replace('data-cancel-import', 'data-cancel-sync'));
+      } catch (err) {
+        pendingSync = null;
+        showSyncError(err);
+      }
+    } else if (t.closest('[data-confirm-sync]') && pendingSync) {
+      applySyncPull(pendingSync);
+      pendingSync = null;
+      showToast('Données récupérées du serveur');
+      notifyChanged();
+      renderSettings();
+    } else if (t.closest('[data-cancel-sync]')) {
+      pendingSync = null;
+      syncSay('');
     } else if (t.closest('[data-make-code]')) {
       const code = await buildTransferCode();
       const box = document.getElementById('transfer-code');
@@ -149,6 +243,13 @@ document.addEventListener('click', async (e) => {
     else showToast(err.message);
   }
 });
+
+// Après un envoi réussi, on rafraîchit la date de dernière synchronisation sans effacer le message.
+function renderSettingsKeepStatus() {
+  const status = document.getElementById('sync-status').innerHTML;
+  renderSettings();
+  syncSay(status);
+}
 
 document.addEventListener('install-available', renderSettings);
 document.addEventListener('DOMContentLoaded', renderSettings);

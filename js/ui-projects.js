@@ -19,10 +19,11 @@ function renderProjects() {
     const mine = items.filter((i) => i.projectId === p.id && (i.status === 'next' || i.status === 'waiting')).sort(compareActions);
     const tags = [horizonTitle(horizons, p.areaId) && `🧭 ${esc(horizonTitle(horizons, p.areaId))}`, horizonTitle(horizons, p.goalId) && `🎯 ${esc(horizonTitle(horizons, p.goalId))}`].filter(Boolean).join(' · ');
     return `<div class="card ${stalled ? 'warn' : ''}" data-project="${esc(p.id)}">
-      <div class="row between"><strong>${esc(p.title)}</strong>${stalled ? '<span class="badge warn">Bloqué : aucune prochaine action</span>' : `<span class="badge">${nextCount} action${nextCount > 1 ? 's' : ''}${waitingCount ? ` · ${waitingCount} en attente` : ''}</span>`}</div>
+      <div class="row between"><strong>${esc(p.title)}</strong><button type="button" class="small" data-edit-project aria-label="Modifier le projet ${esc(p.title)}" title="Modifier">✎</button></div>
+      <div class="row between" style="margin-top:4px">${stalled ? '<span class="badge warn">Bloqué : aucune prochaine action</span>' : `<span class="badge">${nextCount} action${nextCount > 1 ? 's' : ''}${waitingCount ? ` · ${waitingCount} en attente` : ''}</span>`}</div>
       ${p.outcome ? `<p class="muted small" style="margin:4px 0">Résultat voulu : ${esc(p.outcome)}</p>` : ''}
       ${tags ? `<p class="muted small" style="margin:4px 0">${tags}</p>` : ''}
-      ${mine.length ? `<ul class="list">${mine.map((i) => `<li data-id="${esc(i.id)}"><button type="button" class="check" data-complete aria-label="Terminer : ${esc(i.title)}">○</button><div class="body"><div class="title">${esc(i.title)}</div><div class="muted small">${i.status === 'waiting' ? `⏳ en attente de ${esc(i.waitingFor)}` : actionMeta(i, today)}</div></div></li>`).join('')}</ul>` : ''}
+      ${mine.length ? `<ul class="list">${mine.map((i) => `<li data-id="${esc(i.id)}">${i.status === 'next' ? `<button type="button" class="check" data-complete aria-label="Terminer : ${esc(i.title)}">○</button>` : '<span class="check" aria-hidden="true" style="display:flex;align-items:center;justify-content:center">⏳</span>'}<div class="body"><div class="title">${esc(i.title)}</div><div class="muted small">${i.status === 'waiting' ? `en attente de ${esc(i.waitingFor)}` : actionMeta(i, today)}</div>${notesHtml(i)}</div><div class="row-actions"><button type="button" class="small" data-edit-item aria-label="Modifier : ${esc(i.title)}" title="Modifier">✎</button></div></li>`).join('')}</ul>` : ''}
       <form data-add-action class="row" style="margin-top:8px" novalidate>
         <label class="visually-hidden" for="a-${esc(p.id)}">Nouvelle action pour ${esc(p.title)}</label>
         <input id="a-${esc(p.id)}" name="title" type="text" maxlength="${MAX_TITLE}" placeholder="Prochaine action (verbe + objet)" autocomplete="off" style="flex:1;min-width:140px">
@@ -88,20 +89,20 @@ document.addEventListener('click', (e) => {
   try {
     if (e.target.closest('[data-complete]')) {
       const row = e.target.closest('li[data-id]');
-      updateItem(row.dataset.id, { status: 'done', doneAt: todayISO() });
-      showToast('Terminé ✓');
-      notifyChanged();
+      runWithUndo(completeMessage, () => completeAction(row.dataset.id));
     } else if (holder && e.target.closest('[data-finish]')) {
       const open = getItems().filter((i) => i.projectId === holder.dataset.project && (i.status === 'next' || i.status === 'waiting')).length;
       if (open && !confirm(`Ce projet a encore ${open} action${open > 1 ? 's' : ''} ouverte${open > 1 ? 's' : ''}. Les terminer avec le projet ?`)) return;
-      getItems().filter((i) => i.projectId === holder.dataset.project && (i.status === 'next' || i.status === 'waiting')).forEach((i) => updateItem(i.id, { status: 'done', doneAt: todayISO() }));
-      updateProject(holder.dataset.project, { status: 'done', doneAt: todayISO() });
-      showToast('Projet terminé 🎉');
-      notifyChanged();
+      runWithUndo('Projet terminé 🎉', () => {
+        const today = todayISO();
+        const pid = holder.dataset.project;
+        // Les actions répétées ne se re-créent pas : terminer le projet les termine pour de bon.
+        const items = getItems().map((i) => (i.projectId === pid && (i.status === 'next' || i.status === 'waiting') ? { ...i, status: 'done', doneAt: today, repeat: null } : i));
+        if (!saveItems(items)) throw new Error('Impossible d’enregistrer');
+        updateProject(pid, { status: 'done', doneAt: today });
+      });
     } else if (holder && e.target.closest('[data-park]')) {
-      updateProject(holder.dataset.project, { status: 'someday' });
-      showToast('Projet mis de côté');
-      notifyChanged();
+      runWithUndo('Projet mis de côté', () => updateProject(holder.dataset.project, { status: 'someday' }));
     } else if (holder && e.target.closest('[data-activate]')) {
       updateProject(holder.dataset.project, { status: 'active' });
       notifyChanged();
@@ -111,5 +112,4 @@ document.addEventListener('click', (e) => {
   }
 });
 
-document.addEventListener('DOMContentLoaded', renderProjects);
-document.addEventListener('gtd:changed', renderProjects);
+registerRender(renderProjects);

@@ -6,31 +6,39 @@ Même pile et mêmes stratégies que [homefit-coach](https://github.com/Micha-El
 
 ## Fonctionnalités
 
-- **Capture** : bouton « + » au centre de la barre du bas, présent sur toutes les pages. Entrée valide et garde le champ actif pour enchaîner. Raccourci d'application : `index.html?capture=1`.
+- **Capture** : bouton « + » au centre de la barre du bas, présent sur toutes les pages. Entrée valide et garde le champ actif pour enchaîner. Raccourci d'application : `index.html?capture=1`. **Partage** : depuis une autre application (Android, application installée), « Partager » vers GTD dépose le texte ou le lien dans la boîte.
+- **Maintenant** (accueil) : les trois premières actions selon l'endroit où l'on est, le temps et l'énergie disponibles. Les filtres sont partagés avec la page Actions.
 - **Clarification** : boîte de réception traitée un élément à la fois, selon l'arbre de décision GTD (actionnable ? plus d'une action ? moins de 2 minutes ? à moi ou à un autre ?). Débouchés : corbeille, référence, un jour / peut-être, fait, action suivante, en attente, projet.
-- **Organisation** : actions suivantes filtrables par contexte, temps disponible et énergie (jamais de priorité automatique ; une action sans durée ou sans énergie n'est jamais masquée), projets (une prochaine action obligatoire), en attente (relance après 14 jours), un jour / peut-être (réexamen tous les 30 jours), référence.
+- **Organisation** : actions filtrables par contexte, temps et énergie (jamais de priorité automatique ; une action sans durée ou sans énergie n'est jamais masquée), projets (une prochaine action obligatoire), en attente (relance après 14 jours), un jour / peut-être (réexamen tous les 30 jours), référence, **terminées** (par jour, compteur de la semaine, rouvrir, purge au-delà de 90 jours).
+- **Modifier** : chaque action, attente, élément « un jour » et projet se modifie dans une feuille (titre, **notes avec liens cliquables**, contexte, durée, énergie, échéance, projet, domaine / objectif).
+- **Récurrence** : une action peut se répéter (jours, semaines, mois, années). La terminer crée la suivante à la prochaine date, calculée sans dérive (31 janvier + 1 mois = 28 février, puis 31 mars).
+- **Annuler** : terminer, supprimer, clarifier, modifier ou purger affiche un bouton « Annuler » pendant quelques secondes.
+- **Saisie protégée** : capturer une idée ne réinitialise jamais un formulaire en cours de saisie.
 - **Horizons de focus** : domaines de responsabilité, objectifs à 1-2 ans, vision à 3-5 ans, raison d'être. Rythme de relecture propre à chaque niveau, projets rattachables à un domaine et à un objectif.
 - **Revue hebdomadaire** : étapes construites à partir des données (boîte à vider, échéances dépassées, projets bloqués, attentes anciennes, un jour / peut-être à réexaminer, horizons à relire) et série de semaines de revue.
+- **Rappels par l'agenda** : fichier `.ics` de la revue hebdomadaire (jour et heure au choix, alarme comprise) et d'une action avec échéance (reprend la répétition). Une application sans serveur ne peut pas notifier quand elle est fermée ; l'agenda du téléphone, lui, sonne.
+- **Synchronisation WebDAV (facultative)** : envoi et récupération manuels d'un fichier sur votre serveur (Nextcloud…). Un envoi est refusé si le serveur contient une version que l'appareil n'a pas récupérée (« forcer » possible). Pas de fusion : c'est tout ou rien, après aperçu. Identifiants stockés localement, jamais exportés.
 - **Protection des données** : export / import JSON versionné et validé avec aperçu, copie de sécurité locale avant tout remplacement avec retour arrière en cas d'échec, code de transfert entre appareils (gzip + base64), rappel de sauvegarde.
 - Hors-ligne (PWA), thème automatique clair / sombre.
+
+### Limites connues
+
+- **Synchronisation** : le serveur doit autoriser les requêtes depuis le site (en-têtes CORS : `Authorization`, `Content-Type`, `If-Match`, et `Access-Control-Expose-Headers: ETag` pour la protection renforcée) et être en https. Le mot de passe n'est pas chiffré dans le navigateur : utilisez un mot de passe d'application.
+- **Partage vers l'appli** : pris en charge sur Android (Chrome, application installée), pas sur iPhone.
+- **Données** : elles restent propres à chaque navigateur et à chaque adresse (`localhost` et le site publié ne partagent rien).
 
 ## Architecture
 
 | Fichier | Rôle |
 |---|---|
-| `js/gtd.js` | Logique GTD pure : clarification, filtres, santé des projets, revue, horizons. Aucun accès au navigateur. |
-| `js/storage.js` | LocalStorage (clés `gtd_*`), dates, export / import / transfert, copie de sécurité. |
-| `js/app.js` | Thème, barre du bas, feuille de capture, service worker. |
+| `js/gtd.js` | Logique GTD pure : clarification, édition, récurrence, filtres, historique, santé des projets, revue, horizons. Aucun accès au navigateur. |
+| `js/storage.js` | LocalStorage (clés `gtd_*`), dates, export / import / transfert, copie de sécurité, agenda `.ics`, synchronisation WebDAV. |
+| `js/app.js` | Thème, barre du bas, feuilles modales, capture et partage, annulation, rendu protégé, filtres partagés, service worker. |
+| `js/edit.js` | Feuilles de modification d'un élément et d'un projet. |
 | `js/ui-*.js` | Une page = un fichier d'interface. |
 | `sw.js` | Cache hors-ligne (réseau d'abord, cache en repli). Incrémenter `CACHE_NAME` à chaque changement d'assets. |
 
-Modèle : un **élément** (`status` : `inbox`, `next`, `waiting`, `someday`, `reference`, `done`), des **projets**, des **entrées d'horizon**, une liste de **dates de revue**, des **réglages**. Le format de sauvegarde porte `schemaVersion`.
-
-## Lancer en local
-
-```bash
-node serve.js   # puis ouvrir http://localhost:4174
-```
+Modèle : un **élément** (`status` : `inbox`, `next`, `waiting`, `someday`, `reference`, `done` ; `notes`, `repeat`…), des **projets**, des **entrées d'horizon**, une liste de **dates de revue**, des **réglages**. Le format de sauvegarde porte `schemaVersion`. Les identifiants de synchronisation vivent dans une clé à part (`gtd_sync`), hors sauvegarde.
 
 ## Mise en ligne (GitHub Pages)
 

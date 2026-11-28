@@ -31,11 +31,11 @@ test('le bouton Capture de la barre du bas fonctionne depuis chaque page et met 
   await expect(input).toBeFocused();
   await input.fill('Appeler le plombier');
   await input.press('Enter');
-  await expect(page.locator('#capture-count')).toContainText('1 capturé');
+  await expect(page.locator('#sheet-msg')).toContainText('1 capturé');
   await expect(input).toBeFocused();
   await input.fill('Acheter du pain');
   await input.press('Enter');
-  await expect(page.locator('#capture-count')).toContainText('2 capturés');
+  await expect(page.locator('#sheet-msg')).toContainText('2 capturés');
   await page.keyboard.press('Escape');
   await expect(page.locator('.sheet')).toHaveCount(0);
   await expect(page.locator('.nav-count')).toHaveText('2');
@@ -44,7 +44,7 @@ test('le bouton Capture de la barre du bas fonctionne depuis chaque page et met 
 test('capture vide refusée', async ({ page }) => {
   await page.locator('.capture').click();
   await page.getByLabel('Ce qui vous occupe l’esprit').press('Enter');
-  await expect(page.locator('#capture-count')).toContainText('Écrivez quelque chose');
+  await expect(page.locator('#sheet-msg')).toContainText('Écrivez quelque chose');
   expect(await page.evaluate(() => getItems().length)).toBe(0);
 });
 
