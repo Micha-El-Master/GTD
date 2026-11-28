@@ -147,6 +147,7 @@ function getSettings() {
     contexts: DEFAULT_CONTEXTS,
     horizonReviews: {},
     templatesSeeded: false, // les modèles fournis ont déjà été copiés (ne pas les remettre après suppression)
+    librarySeen: null, // clés des modèles de la bibliothèque déjà vus ; null = jamais initialisé
     reviewDay: 5, // jour de la revue hebdomadaire (0 = dimanche … 6 = samedi) : vendredi
     reviewTime: '16:00',
     lastBackupAt: null,
@@ -156,6 +157,7 @@ function getSettings() {
   const merged = { ...defaults, ...(isPlainObject(saved) ? saved : {}) };
   if (!Array.isArray(merged.contexts)) merged.contexts = DEFAULT_CONTEXTS;
   if (!isPlainObject(merged.horizonReviews)) merged.horizonReviews = {};
+  if (merged.librarySeen !== null && !Array.isArray(merged.librarySeen)) merged.librarySeen = null;
   if (!Number.isInteger(merged.reviewDay) || merged.reviewDay < 0 || merged.reviewDay > 6) merged.reviewDay = 5;
   if (typeof merged.reviewTime !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(merged.reviewTime)) merged.reviewTime = '16:00';
   return merged;
@@ -464,6 +466,7 @@ function validateImportData(data) {
     if (!isPlainObject(t)) throw new Error('Modèle invalide');
     unique(t.id);
     cleanTemplate(t); // lève une erreur précise (« Étape 2 : … »)
+    if (t.libraryKey !== undefined && (typeof t.libraryKey !== 'string' || !t.libraryKey || t.libraryKey.length > MAX_LIBRARY_KEY)) throw new Error('Modèle invalide');
   }
   const horizonIds = new Set();
   for (const h of d.horizons) {
@@ -503,6 +506,8 @@ function validateImportData(data) {
     const st = d.settings;
     if (st.reviewDay !== undefined && (!Number.isInteger(st.reviewDay) || st.reviewDay < 0 || st.reviewDay > 6)) throw new Error('Jour de revue invalide');
     if (st.reviewTime !== undefined && !/^([01]\d|2[0-3]):[0-5]\d$/.test(st.reviewTime)) throw new Error('Heure de revue invalide');
+    const seen = st.librarySeen;
+    if (seen !== undefined && seen !== null && (!Array.isArray(seen) || seen.length > 100 || seen.some((k) => typeof k !== 'string' || k.length > MAX_LIBRARY_KEY))) throw new Error('Bibliothèque invalide');
     const c = d.settings.contexts;
     if (c !== undefined && (!Array.isArray(c) || c.length > 50 || c.some((x) => typeof x !== 'string' || !x.trim() || x.length > 40))) {
       throw new Error('Contextes invalides');
@@ -835,16 +840,52 @@ function applySyncPull(pull) {
 
 // --- Modèles et cycles --------------------------------------------------------------------------------
 
-// Copie les modèles fournis dans les données de l'utilisateur la première fois seulement.
+// Première utilisation : copie les modèles fournis chez l'utilisateur (une seule fois, même après suppression).
+// Ensuite, tout nouveau modèle de la bibliothèque est proposé, jamais imposé.
 function ensureDefaultTemplates() {
   const settings = getSettings();
   if (settings.templatesSeeded) return getTemplates();
   const now = new Date().toISOString();
-  const seeded = builtinTemplates().map((t) => ({ id: newId('t'), createdAt: now, ...cleanTemplate(t) }));
+  const entries = builtinTemplates();
+  const seeded = entries.map((t) => ({ id: newId('t'), createdAt: now, libraryKey: t.key, ...cleanTemplate(t) }));
   const all = [...getTemplates(), ...seeded];
   if (!saveTemplates(all)) throw new Error('Impossible d’enregistrer les modèles');
-  saveSettings({ ...getSettings(), templatesSeeded: true });
+  saveSettings({ ...getSettings(), templatesSeeded: true, librarySeen: entries.map((e) => e.key) });
   return all;
+}
+
+// Clés de la bibliothèque déjà vues. Avant la bibliothèque, seul « enseignement-continu » existait : on ne le signale pas comme nouveau.
+const LEGACY_LIBRARY_KEYS = ['enseignement-continu'];
+
+function librarySeenKeys() {
+  const settings = getSettings();
+  if (Array.isArray(settings.librarySeen)) return settings.librarySeen;
+  return settings.templatesSeeded ? LEGACY_LIBRARY_KEYS : [];
+}
+
+function libraryItems() {
+  return libraryStatus(builtinTemplates(), getTemplates(), librarySeenKeys());
+}
+
+function libraryNewCount() {
+  return libraryItems().filter((e) => e.isNew).length;
+}
+
+// L'utilisateur a consulté la bibliothèque : plus rien n'y est « nouveau ».
+function markLibrarySeen() {
+  const keys = builtinTemplates().map((e) => e.key);
+  const current = librarySeenKeys();
+  if (keys.every((k) => current.includes(k))) return;
+  saveSettings({ ...getSettings(), librarySeen: [...new Set([...current, ...keys])] });
+}
+
+// Ajoute une copie d'un modèle de la bibliothèque aux modèles de l'utilisateur.
+function addLibraryTemplate(key) {
+  const entry = builtinTemplates().find((e) => e.key === key);
+  if (!entry) throw new Error('Modèle introuvable dans la bibliothèque');
+  const saved = saveTemplate({ ...entry, libraryKey: entry.key });
+  markLibrarySeen();
+  return saved;
 }
 
 // Crée ou met à jour un modèle. Les projets déjà démarrés gardent leur propre copie des étapes.
@@ -852,8 +893,9 @@ function saveTemplate(draft) {
   const clean = cleanTemplate(draft);
   const templates = getTemplates();
   const idx = draft.id ? templates.findIndex((t) => t.id === draft.id) : -1;
+  const libraryKey = typeof draft.libraryKey === 'string' && draft.libraryKey.trim() ? draft.libraryKey.trim().slice(0, MAX_LIBRARY_KEY) : null;
   if (idx >= 0) templates[idx] = { ...templates[idx], ...clean };
-  else templates.push({ id: newId('t'), createdAt: new Date().toISOString(), ...clean });
+  else templates.push({ id: newId('t'), createdAt: new Date().toISOString(), ...(libraryKey ? { libraryKey } : {}), ...clean });
   if (!saveTemplates(templates)) throw new Error('Impossible d’enregistrer');
   return idx >= 0 ? templates[idx] : templates[templates.length - 1];
 }
@@ -914,4 +956,86 @@ function reopenProject(id) {
   if (project.status !== 'done') throw new Error('Ce projet n’est pas terminé');
   updateProject(id, { status: 'active', doneAt: null, ...(project.flow ? { flow: { ...project.flow, finished: false } } : {}) });
   if (project.flow) resumeFlow(id);
+}
+
+// --- Partage d'un modèle (fichier ou code) ----------------------------------------------------------------
+
+const MAX_SHARED_TEMPLATE_BYTES = 200 * 1024;
+
+// Lit un flux en refusant de dépasser `max` octets (protège d'un code piégé qui se décompresserait en énorme).
+async function streamToBytesLimited(stream, max) {
+  const reader = stream.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > max) {
+      await reader.cancel();
+      throw new Error('Modèle trop volumineux');
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) {
+    out.set(c, at);
+    at += c.length;
+  }
+  return out;
+}
+
+// Texte JSON d'un modèle partagé → modèle nettoyé { name, steps, timer }. Rien n'est supposé : tout passe par cleanTemplate.
+function parseSharedTemplate(text) {
+  if (typeof text !== 'string') throw new Error('Ce n’est pas un modèle GTD');
+  if (byteLength(text) > MAX_SHARED_TEMPLATE_BYTES) throw new Error('Modèle trop volumineux');
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch (e) {
+    throw new Error('Ce texte n’est pas un modèle GTD');
+  }
+  if (!isPlainObject(data) || data.app !== APP_NAME || data.kind !== 'template') throw new Error('Ce n’est pas un modèle GTD');
+  if (data.schemaVersion !== DATA_SCHEMA_VERSION) throw new Error('Version de modèle inconnue');
+  return cleanTemplate(data.template);
+}
+
+// Code court à copier-coller : le JSON du modèle, compressé (gzip) puis encodé en texte.
+async function buildTemplateCode(template) {
+  const bytes = new TextEncoder().encode(JSON.stringify(templateToShare(template)));
+  if (typeof CompressionStream === 'undefined') return 'GTDM0:' + bytesToBase64(bytes);
+  const gz = await streamToBytes(new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip')));
+  return 'GTDM1:' + bytesToBase64(gz);
+}
+
+// Accepte un code (GTDM1:… / GTDM0:…) ou le JSON brut d'un fichier.
+async function readSharedTemplate(input) {
+  const text = String(input).trim();
+  if (text.length > MAX_SHARED_TEMPLATE_BYTES * 2) throw new Error('Modèle trop volumineux');
+  if (!text.startsWith('GTDM')) return parseSharedTemplate(text);
+  const prefix = text.slice(0, 6);
+  let bytes;
+  try {
+    bytes = base64ToBytes(text.slice(6).replace(/\s+/g, ''));
+  } catch (e) {
+    throw new Error('Code invalide');
+  }
+  if (prefix === 'GTDM1:') {
+    if (typeof DecompressionStream === 'undefined') throw new Error('Ce navigateur ne sait pas lire ce code');
+    try {
+      bytes = await streamToBytesLimited(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')), MAX_SHARED_TEMPLATE_BYTES);
+    } catch (e) {
+      throw new Error(e.message === 'Modèle trop volumineux' ? e.message : 'Code invalide');
+    }
+  } else if (prefix !== 'GTDM0:') {
+    throw new Error('Code invalide');
+  }
+  return parseSharedTemplate(new TextDecoder().decode(bytes));
+}
+
+// Nom de fichier sûr pour un modèle exporté.
+function templateFileName(name) {
+  const slug = String(name).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+  return `${slug || 'modele'}.gtd-modele.json`;
 }
