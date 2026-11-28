@@ -156,6 +156,7 @@ function runWithUndo(message, fn) {
 
 // onSubmit(valeurs, { close, setMessage }) : lever une Error affiche son message dans la feuille ; retourner 'keep' la garde ouverte.
 function openSheet({ title, html, submitLabel = 'Enregistrer', cancelLabel = 'Annuler', extra = '', onSubmit }) {
+  clearToast(); // une notification ne doit pas recouvrir la feuille
   const previous = document.activeElement;
   const backdrop = document.createElement('div');
   backdrop.className = 'sheet-backdrop';
@@ -313,6 +314,8 @@ function actionMeta(item, today = todayISO()) {
   if (item.energy) parts.push(esc(energyLabel(item.energy)));
   if (item.repeat) parts.push(`🔁 ${esc(repeatLabel(item.repeat))}`);
   if (item.dueDate) parts.push(item.dueDate < today ? `<span class="badge warn">échu le ${esc(formatDateFr(item.dueDate, false))}</span>` : `pour le ${esc(formatDateFr(item.dueDate, false))}`);
+  const left = daysLeftLabel(item, today);
+  if (left) parts.push(`⏱ ${esc(left)}`);
   return parts.join(' · ');
 }
 
@@ -320,9 +323,42 @@ function notesHtml(item) {
   return item.notes ? `<div class="notes small">${linkify(item.notes)}</div>` : '';
 }
 
-// Message après avoir terminé une action : mentionne la prochaine occurrence d'une action répétée.
+// Message après avoir terminé une action : étape suivante d'un cycle (avec son délai) ou prochaine occurrence d'une action répétée.
 function completeMessage(res) {
+  if (res && res.flow) {
+    if (res.finished) return 'Projet terminé 🎉';
+    const n = res.next;
+    const when = n.dueDate ? ` (avant le ${formatDateFr(n.dueDate, false)})` : '';
+    return `Terminé ✓ — ${n.status === 'waiting' ? 'j’attends' : 'étape suivante'} : ${n.title}${when}`;
+  }
   return res && res.next ? `Terminé ✓ — prochaine le ${formatDateFr(res.next.dueDate, false)}` : 'Terminé ✓';
+}
+
+// Termine une action ou une attente, partout dans l'appli. Une étape de cycle qui pose une question ouvre d'abord la question.
+function completeFlow(id) {
+  try {
+    runWithUndo(completeMessage, () => completeAction(id));
+  } catch (err) {
+    if (err.code === 'answer') openAnswerSheet(id);
+    else showToast(err.message);
+  }
+}
+
+function openAnswerSheet(id) {
+  const item = getItems().find((i) => i.id === id);
+  const project = item && getProjects().find((p) => p.id === item.projectId);
+  const ask = project && project.flow && project.flow.steps[item.flowStep] && project.flow.steps[item.flowStep].ask;
+  if (!ask) return;
+  const options = ask.options.map((o, i) => `<label class="radio"><input type="radio" name="option" value="${i}"${i === 0 ? ' checked' : ''}><span>${esc(o.label)}</span></label>`).join('');
+  const result = ask.result ? `<label for="a-result">${esc(ask.result.label)} (facultatif)</label><input id="a-result" name="result" type="text" maxlength="80" autocomplete="off">` : '';
+  openSheet({
+    title: ask.question,
+    html: `<p class="muted small">Étape terminée : ${esc(item.title)}</p><div class="stack" role="radiogroup" aria-label="${esc(ask.question)}">${options}</div>${result}`,
+    submitLabel: 'Valider',
+    onSubmit: (v) => {
+      runWithUndo(completeMessage, () => completeAction(id, { option: v.option, result: v.result }));
+    },
+  });
 }
 
 // --- Filtres « contexte / temps / énergie », partagés entre l'accueil et la page Actions ----------

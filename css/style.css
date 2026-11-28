@@ -119,3 +119,20 @@ details summary { cursor: pointer; min-height: 44px; display: flex; align-items:
 .notes a { color: var(--accent); }
 .row-actions { display: flex; gap: 6px; flex: none; }
 ul.list > li .check + .body { padding-top: 2px; }
+
+.radio { display: flex; gap: 10px; align-items: flex-start; font-weight: 400; margin: 0; min-height: 44px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); cursor: pointer; }
+.radio input { width: 22px; min-height: 22px; margin: 2px 0 0; flex: none; }
+.flow { margin: 6px 0; padding: 8px 10px; border-radius: 10px; background: var(--accent-soft); }
+.flow p { margin: 2px 0; }
+.step-card { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; margin: 10px 0; background: var(--card); }
+.step-card .head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.ask-box { margin-top: 10px; padding: 10px; border-radius: 10px; background: var(--accent-soft); }
+.option-row { border-top: 1px dashed var(--border); margin-top: 8px; padding-top: 8px; }
+.inline-check { display: flex; gap: 10px; align-items: center; font-weight: 400; margin: 10px 0 0; min-height: 44px; }
+.inline-check input { width: 24px; min-height: 24px; flex: none; }
+/* La notification ne doit pas bloquer les clics sur ce qu'elle recouvre : seul « Annuler » est cliquable. */
+.toast { pointer-events: none; }
+.toast-undo { pointer-events: auto; }
+/* Notification : largeur à la mesure du texte, sans jamais dépasser l'écran (sinon un message long s'écrase). */
+.toast { width: max-content; max-width: calc(100vw - 32px); border-radius: 18px; }
+.toast-undo { white-space: nowrap; flex: none; }

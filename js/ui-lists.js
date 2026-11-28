@@ -86,7 +86,7 @@ document.addEventListener('click', (e) => {
     if (!row || e.target.closest('[data-edit-item]')) return;
     const id = row.dataset.id;
     const today = todayISO();
-    if (e.target.closest('[data-done]')) runWithUndo('Terminé ✓', () => updateItem(id, { status: 'done', doneAt: today }));
+    if (e.target.closest('[data-done]')) completeFlow(id);
     else if (e.target.closest('[data-nudge]')) runWithUndo('Relance notée', () => updateItem(id, { waitingSince: today }));
     else if (e.target.closest('[data-tonext]')) runWithUndo('Devenue une action suivante', () => updateItem(id, { status: 'next', waitingFor: null, waitingSince: null }));
     else if (e.target.closest('[data-activate]')) runWithUndo('Ajoutée aux actions suivantes', () => updateItem(id, { status: 'next', reviewAt: null }));

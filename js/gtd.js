@@ -40,6 +40,7 @@ function createItem(title, now = new Date()) {
     dueDate: null,
     reviewAt: null,
     repeat: null,
+    flowStep: null, // numéro de l'étape d'un cycle (projet à modèle), sinon null
     createdAt: now.toISOString(),
     doneAt: null,
   };
@@ -192,7 +193,7 @@ function completeItem(item, today) {
 
 // Remet un élément dans la boîte de réception pour le clarifier à nouveau.
 function sendBackToInbox(item) {
-  return { ...item, status: 'inbox', context: null, timeMin: null, energy: null, projectId: null, waitingFor: null, waitingSince: null, dueDate: null, reviewAt: null, doneAt: null };
+  return { ...item, status: 'inbox', context: null, timeMin: null, energy: null, projectId: null, waitingFor: null, waitingSince: null, dueDate: null, reviewAt: null, flowStep: null, doneAt: null };
 }
 
 // Tri : les actions avec échéance d'abord (la plus proche en tête), puis les plus anciennes. Aucune priorité automatique.
@@ -347,6 +348,7 @@ function editItem(item, patch, projects = []) {
   }
   if ('repeat' in patch) {
     next.repeat = cleanRepeat(patch.repeat);
+    if (next.repeat && Number.isInteger(next.flowStep)) throw new Error('Une étape de cycle ne peut pas se répéter');
     if (next.repeat && next.status !== 'next') throw new Error('La répétition ne s’applique qu’aux actions suivantes');
   }
   return next;
@@ -437,4 +439,251 @@ function groupDoneByDate(items) {
 function staleDone(items, today, days = 90) {
   const limit = addDaysISO(today, -days);
   return items.filter((i) => i.status === 'done' && isIsoDate(i.doneAt) && i.doneAt < limit);
+}
+
+// --- Cycles (projets à modèle) -----------------------------------------------------------------------
+// Un modèle décrit des étapes ordonnées. Chaque étape est une action ou une attente ; elle peut poser une question
+// à la fin (« même partie ? », « bons résultats ? ») dont chaque réponse renvoie vers une étape, ou termine le projet.
+// Un délai facultatif court de la fin d'une étape à la fin d'une autre (ex. 3 jours entre la réception de l'audio et l'envoi du résumé).
+
+const STEP_KINDS = ['action', 'waiting'];
+const MAX_STEPS = 30;
+const OPTION_COUNTS = ['', 'round', 'part']; // la réponse compte pour : rien, un nouveau tour, une nouvelle partie
+const COUNT_LABELS = { '': 'rien de particulier', round: 'un nouveau tour', part: 'une nouvelle partie' };
+
+function cleanSteps(steps) {
+  if (!Array.isArray(steps) || steps.length < 1) throw new Error('Un modèle a besoin d’au moins une étape');
+  if (steps.length > MAX_STEPS) throw new Error(`Un modèle ne peut pas dépasser ${MAX_STEPS} étapes`);
+  return steps.map((step, i) => {
+    const n = i + 1;
+    if (!isPlainObject(step)) throw new Error(`Étape ${n} invalide`);
+    const title = cleanText(step.title, 200);
+    if (!title) throw new Error(`L’étape ${n} n’a pas de titre`);
+    if (!STEP_KINDS.includes(step.kind)) throw new Error(`Étape ${n} : type inconnu`);
+    const out = { title, kind: step.kind, waitingFor: null, ask: null };
+    if (step.kind === 'waiting') {
+      out.waitingFor = cleanText(step.waitingFor, 80);
+      if (!out.waitingFor) throw new Error(`Étape ${n} : indiquez ce que vous attendez`);
+    }
+    if (step.ask) {
+      if (!isPlainObject(step.ask)) throw new Error(`Étape ${n} : question invalide`);
+      const question = cleanText(step.ask.question, 200);
+      if (!question) throw new Error(`Étape ${n} : la question est vide`);
+      const options = Array.isArray(step.ask.options) ? step.ask.options : [];
+      if (options.length < 2 || options.length > 4) throw new Error(`Étape ${n} : une question a deux à quatre réponses`);
+      const cleanOptions = options.map((o, j) => {
+        if (!isPlainObject(o)) throw new Error(`Étape ${n} : réponse ${j + 1} invalide`);
+        const label = cleanText(o.label, 80);
+        if (!label) throw new Error(`Étape ${n} : la réponse ${j + 1} n’a pas de texte`);
+        const goto = o.goto === 'end' ? 'end' : o.goto;
+        if (goto !== 'end' && !(Number.isInteger(goto) && goto >= 0 && goto < steps.length)) throw new Error(`Étape ${n} : la réponse « ${label} » mène à une étape qui n’existe pas`);
+        const count = o.count === undefined || o.count === null ? '' : o.count;
+        if (!OPTION_COUNTS.includes(count)) throw new Error(`Étape ${n} : comptage inconnu`);
+        return { label, goto, count };
+      });
+      const result = step.ask.result ? { label: cleanText(step.ask.result.label, 40) || 'Résultat' } : null;
+      out.ask = { question, options: cleanOptions, result };
+    }
+    return out;
+  });
+}
+
+function cleanTimer(timer, total) {
+  if (timer === null || timer === undefined) return null;
+  if (!isPlainObject(timer)) throw new Error('Délai invalide');
+  const { from, to, days } = timer;
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to >= total || from >= to) throw new Error('Le délai doit aller d’une étape vers une étape suivante');
+  if (!Number.isInteger(days) || days < 1 || days > 365) throw new Error('Le délai doit être de 1 à 365 jours');
+  return { from, to, days };
+}
+
+// Valide et normalise un modèle : { name, steps, timer }.
+function cleanTemplate(template) {
+  if (!isPlainObject(template)) throw new Error('Modèle invalide');
+  const name = cleanText(template.name, 80);
+  if (!name) throw new Error('Le modèle a besoin d’un nom');
+  const steps = cleanSteps(template.steps);
+  return { name, steps, timer: cleanTimer(template.timer, steps.length) };
+}
+
+// Modèles fournis. Copiés dans les données de l'utilisateur au premier usage, puis modifiables ou supprimables.
+function builtinTemplates() {
+  return [
+    {
+      name: 'Enseignement continu',
+      steps: [
+        { title: 'Recevoir l’audio', kind: 'waiting', waitingFor: 'l’audio de l’enseignement', ask: null },
+        { title: 'Écouter l’audio', kind: 'action', ask: null },
+        { title: 'Prendre des notes', kind: 'action', ask: null },
+        {
+          title: 'Faire le résumé et l’envoyer',
+          kind: 'action',
+          ask: {
+            question: 'Continue-t-on avec la même partie de l’enseignement ?',
+            options: [
+              { label: 'Oui, même partie : j’attends le prochain audio', goto: 0, count: 'round' },
+              { label: 'Non, la partie est terminée : je prépare le test', goto: 4, count: '' },
+            ],
+            result: null,
+          },
+        },
+        { title: 'Me préparer au test', kind: 'action', ask: null },
+        { title: 'Passer le test', kind: 'action', ask: null },
+        {
+          title: 'Obtenir les résultats',
+          kind: 'waiting',
+          waitingFor: 'les résultats du test',
+          ask: {
+            question: 'Les résultats sont-ils bons ?',
+            options: [
+              { label: 'Oui : partie suivante', goto: 0, count: 'part' },
+              { label: 'Non : me préparer à nouveau', goto: 4, count: '' },
+            ],
+            result: { label: 'Note obtenue' },
+          },
+        },
+      ],
+      timer: { from: 0, to: 3, days: 3 },
+    },
+  ];
+}
+
+// Valide l'état d'un projet à cycle (vient d'un import : rien n'est supposé).
+function cleanFlow(flow) {
+  if (!isPlainObject(flow)) throw new Error('Cycle invalide');
+  const template = cleanTemplate({ name: flow.name, steps: flow.steps, timer: flow.timer });
+  const pos = (v) => Number.isInteger(v) && v >= 1 && v <= 100000;
+  if (!Number.isInteger(flow.step) || flow.step < 0 || flow.step >= template.steps.length) throw new Error('Étape de cycle invalide');
+  if (!pos(flow.part) || !pos(flow.round)) throw new Error('Numéro de partie ou de tour invalide');
+  const dateOrNull = (d) => (d === null || d === undefined ? null : isIsoDate(d) ? d : (() => { throw new Error('Date de cycle invalide'); })());
+  if (typeof flow.finished !== 'boolean') throw new Error('Cycle invalide');
+  const results = Array.isArray(flow.results) ? flow.results : [];
+  const cycles = Array.isArray(flow.cycles) ? flow.cycles : [];
+  if (results.length > 500 || cycles.length > 500) throw new Error('Historique de cycle trop long');
+  return {
+    ...template,
+    step: flow.step,
+    part: flow.part,
+    round: flow.round,
+    clockStart: dateOrNull(flow.clockStart),
+    deadline: dateOrNull(flow.deadline),
+    finished: flow.finished,
+    results: results.map((r) => {
+      if (!isPlainObject(r) || !pos(r.part) || !isIsoDate(r.date) || typeof r.value !== 'string' || r.value.length > 80) throw new Error('Résultat invalide');
+      return { part: r.part, date: r.date, value: r.value };
+    }),
+    cycles: cycles.map((c) => {
+      if (!isPlainObject(c) || !pos(c.part) || !pos(c.round) || !isIsoDate(c.start) || !isIsoDate(c.end) || !Number.isInteger(c.days) || c.days < 0 || typeof c.onTime !== 'boolean') throw new Error('Historique de cycle invalide');
+      return { part: c.part, round: c.round, start: c.start, end: c.end, days: c.days, onTime: c.onTime };
+    }),
+  };
+}
+
+// L'élément (action ou attente) qui représente l'étape en cours. Pendant le délai, il porte l'échéance du cycle.
+function flowStepItem(project, today) {
+  const flow = project.flow;
+  const step = flow.steps[flow.step];
+  const item = { ...createItem(step.title), status: step.kind === 'waiting' ? 'waiting' : 'next', projectId: project.id, flowStep: flow.step };
+  if (step.kind === 'waiting') {
+    item.waitingFor = step.waitingFor;
+    item.waitingSince = today;
+  }
+  if (flow.timer && flow.deadline && flow.step > flow.timer.from && flow.step <= flow.timer.to) item.dueDate = flow.deadline;
+  return item;
+}
+
+// Crée un projet à cycle depuis un modèle : le projet et l'élément de sa première étape.
+function createFlowProject(template, title, today) {
+  const t = cleanTemplate(template);
+  const projectTitle = cleanText(title);
+  if (!projectTitle) throw new Error('Un nom de projet est requis');
+  const project = {
+    ...createProject(projectTitle),
+    flow: { ...t, step: 0, part: 1, round: 1, clockStart: null, deadline: null, finished: false, results: [], cycles: [] },
+  };
+  return { project, item: flowStepItem(project, today) };
+}
+
+// Termine l'étape en cours. `answer` = { option, result } si l'étape pose une question.
+// Retourne { project (mis à jour), nextItem (étape suivante ou null), done (le projet est terminé) }.
+function completeFlowStep(project, item, answer, today) {
+  const flow = project.flow;
+  if (!flow || flow.finished) throw new Error('Ce projet n’a pas de cycle en cours');
+  if (item.flowStep !== flow.step) throw new Error('Cette étape n’est plus l’étape en cours');
+  const step = flow.steps[flow.step];
+  const next = { ...flow, results: [...flow.results], cycles: [...flow.cycles] };
+
+  // Horloge : elle démarre à la fin de l'étape de départ et s'arrête à la fin de l'étape d'arrivée.
+  if (flow.timer && flow.step === flow.timer.from) {
+    next.clockStart = today;
+    next.deadline = addDaysISO(today, flow.timer.days);
+  }
+  if (flow.timer && flow.step === flow.timer.to && flow.clockStart) {
+    const days = daysBetween(flow.clockStart, today);
+    next.cycles.push({ part: flow.part, round: flow.round, start: flow.clockStart, end: today, days, onTime: days <= flow.timer.days });
+    if (next.cycles.length > 500) next.cycles.shift();
+    next.clockStart = null;
+    next.deadline = null;
+  }
+
+  let target;
+  if (step.ask) {
+    // Aucune réponse n'est jamais interprétée comme « la première » : Number(null) et Number('') valent 0.
+    const raw = answer ? answer.option : undefined;
+    const index = raw === undefined || raw === null || raw === '' ? -1 : Number(raw);
+    const option = Number.isInteger(index) ? step.ask.options[index] : undefined;
+    if (!option) throw new Error('Choisissez une réponse');
+    if (step.ask.result) {
+      const value = cleanText(answer.result, 80);
+      if (value) {
+        next.results.push({ part: flow.part, date: today, value });
+        if (next.results.length > 500) next.results.shift();
+      }
+    }
+    target = option.goto;
+    if (option.count === 'round') next.round = flow.round + 1;
+    else if (option.count === 'part') {
+      next.part = flow.part + 1;
+      next.round = 1;
+    }
+  } else {
+    target = flow.step + 1 >= flow.steps.length ? 'end' : flow.step + 1;
+  }
+
+  // Revenir au départ (ou avant) remet l'horloge à zéro.
+  if (target !== 'end' && flow.timer && target <= flow.timer.from) {
+    next.clockStart = null;
+    next.deadline = null;
+  }
+  if (target === 'end') {
+    next.finished = true;
+    return { project: { ...project, flow: next, status: 'done', doneAt: today }, nextItem: null, done: true };
+  }
+  next.step = target;
+  const updated = { ...project, flow: next };
+  return { project: updated, nextItem: flowStepItem(updated, today), done: false };
+}
+
+// Résumé d'un projet à cycle pour l'affichage.
+function flowSummary(flow, today) {
+  return {
+    label: `Partie ${flow.part} · tour ${flow.round}`,
+    step: flow.step + 1,
+    total: flow.steps.length,
+    stepTitle: flow.steps[flow.step].title,
+    deadline: flow.deadline,
+    daysLeft: flow.deadline ? daysBetween(today, flow.deadline) : null,
+    cycles: flow.cycles.length,
+    onTime: flow.cycles.filter((c) => c.onTime).length,
+    results: flow.results,
+    finished: flow.finished,
+  };
+}
+
+// Jours restants avant l'échéance d'une étape de cycle : « J-2 », « aujourd'hui », null si ce n'est pas une étape à échéance.
+function daysLeftLabel(item, today) {
+  if (!Number.isInteger(item.flowStep) || !item.dueDate || item.status === 'done') return null;
+  const n = daysBetween(today, item.dueDate);
+  if (n < 0) return null; // déjà signalé « échu »
+  return n === 0 ? 'aujourd’hui' : n === 1 ? 'demain' : `J-${n}`;
 }

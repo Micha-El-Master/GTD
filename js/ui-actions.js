@@ -45,7 +45,7 @@ document.addEventListener('click', (e) => {
   if (!row) return;
   try {
     if (e.target.closest('[data-complete]')) {
-      runWithUndo(completeMessage, () => completeAction(row.dataset.id));
+      completeFlow(row.dataset.id);
     } else if (e.target.closest('[data-back]')) {
       const item = getItems().find((i) => i.id === row.dataset.id);
       runWithUndo('Renvoyé dans la boîte', () => updateItem(row.dataset.id, sendBackToInbox(item)));
