@@ -890,3 +890,28 @@ function resumeFlow(projectId) {
   if (!saveItems([...items, item])) throw new Error('Impossible d’enregistrer');
   return item;
 }
+
+// --- Suppression et réouverture d'un projet ---------------------------------------------------------------
+
+// Supprime un projet ; `mode` décide du sort de ses actions (voir applyProjectDeletion). Retour arrière si l'écriture échoue.
+function deleteProject(id, mode) {
+  const projects = getProjects();
+  if (!projects.some((p) => p.id === id)) throw new Error('Projet introuvable');
+  const items = getItems();
+  const next = applyProjectDeletion(items, id, mode);
+  if (!saveItems(next)) throw new Error('Impossible d’enregistrer');
+  if (!saveProjects(projects.filter((p) => p.id !== id))) {
+    saveItems(items);
+    throw new Error('Impossible d’enregistrer');
+  }
+  return { removed: items.length - next.length };
+}
+
+// Rouvre un projet terminé. Un projet à cycle reprend à son étape en cours (l'étape est recréée).
+function reopenProject(id) {
+  const project = getProjects().find((p) => p.id === id);
+  if (!project) throw new Error('Projet introuvable');
+  if (project.status !== 'done') throw new Error('Ce projet n’est pas terminé');
+  updateProject(id, { status: 'active', doneAt: null, ...(project.flow ? { flow: { ...project.flow, finished: false } } : {}) });
+  if (project.flow) resumeFlow(id);
+}
