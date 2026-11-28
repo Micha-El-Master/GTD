@@ -155,7 +155,7 @@ function runWithUndo(message, fn) {
 // --- Feuille modale générique ------------------------------------------------------------------
 
 // onSubmit(valeurs, { close, setMessage }) : lever une Error affiche son message dans la feuille ; retourner 'keep' la garde ouverte.
-function openSheet({ title, html, submitLabel = 'Enregistrer', cancelLabel = 'Annuler', extra = '', onSubmit }) {
+function openSheet({ title, html, submitLabel = 'Enregistrer', cancelLabel = 'Annuler', hideCancel = false, extra = '', onSubmit }) {
   clearToast(); // une notification ne doit pas recouvrir la feuille
   const previous = document.activeElement;
   const backdrop = document.createElement('div');
@@ -166,7 +166,7 @@ function openSheet({ title, html, submitLabel = 'Enregistrer', cancelLabel = 'An
       ${html}
       <p class="small sheet-msg" id="sheet-msg" role="alert"></p>
       <div class="row between sheet-actions">
-        <button type="button" data-sheet-cancel>${esc(cancelLabel)}</button>
+        ${hideCancel ? '<span></span>' : `<button type="button" data-sheet-cancel>${esc(cancelLabel)}</button>`}
         ${extra}
         <button type="submit" class="primary">${esc(submitLabel)}</button>
       </div>
@@ -192,7 +192,8 @@ function openSheet({ title, html, submitLabel = 'Enregistrer', cancelLabel = 'An
   };
   document.addEventListener('keydown', onKey);
   backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
-  form.querySelector('[data-sheet-cancel]').addEventListener('click', close);
+  const cancelBtn = form.querySelector('[data-sheet-cancel]');
+  if (cancelBtn) cancelBtn.addEventListener('click', close);
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     setMessage('');

@@ -57,7 +57,7 @@ function renderProjects() {
   };
 
   document.getElementById('main').innerHTML = `
-    <p><a class="btn" href="templates.html">📋 Modèles de projet (cycles à répéter)</a></p>
+    <p><a class="btn" href="templates.html">📋 Modèles de projet (cycles à répéter)${libraryNewCount() ? ` · <span class="badge warn">${libraryNewCount()} nouveau${libraryNewCount() > 1 ? 'x' : ''}</span>` : ''}</a></p>
     ${health.length ? health.map(card).join('') : '<div class="empty"><p>Aucun projet actif.</p><p>Un projet naît à la clarification d’un élément qui demande plusieurs actions, ou ci-dessous.</p></div>'}
     ${parked.length ? `<h2>Un jour / peut-être</h2>${parked.map((p) => `<div class="card" data-project="${esc(p.id)}"><div class="row between"><span>${esc(p.title)}</span><span class="row-actions"><button type="button" class="small" data-activate>Réactiver</button><button type="button" class="small danger" data-delete-project aria-label="Supprimer le projet ${esc(p.title)}">Supprimer</button></span></div></div>`).join('')}` : ''}
     <details class="card"><summary>➕ Nouveau projet</summary>

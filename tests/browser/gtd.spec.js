@@ -167,4 +167,7 @@ test('hors-ligne : le service worker met l’application en cache', async ({ pag
   await page.goto('/actions.html');
   await expect(page.locator('h1')).toHaveText('Actions suivantes');
   await context.setOffline(false);
+  // Hors-ligne, le navigateur journalise lui-même les requêtes réseau qui échouent (ex. vérification de mise à jour du service worker) :
+  // ce ne sont pas des erreurs de l'application. Une erreur JavaScript, elle, fait toujours échouer le test.
+  page.errors = page.errors.filter((e) => !/ERR_INTERNET_DISCONNECTED|Failed to load resource/.test(e));
 });

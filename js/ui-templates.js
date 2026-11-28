@@ -21,20 +21,137 @@ function timerText(t) {
 
 // --- Liste ---------------------------------------------------------------------------------------
 
+let libOpen = false; // la bibliothèque reste ouverte pendant qu'on y choisit
+
+function stepList(t) {
+  return `<ol class="small" style="margin:6px 0 10px;padding-left:20px">${t.steps.map((s) => `<li>${s.kind === 'waiting' ? '⏳ ' : ''}${esc(s.title)}${s.ask ? ' ❓' : ''}</li>`).join('')}</ol>`;
+}
+
 function renderList() {
   const templates = getTemplates();
+  const library = libraryItems();
+  const newCount = library.filter((e) => e.isNew).length;
   const cards = templates.map((t) => `
     <section class="card" data-template="${esc(t.id)}" aria-label="${esc(t.name)}">
       <div class="row between"><strong>${esc(t.name)}</strong><span class="badge">${t.steps.length} étape${t.steps.length > 1 ? 's' : ''}</span></div>
       <p class="muted small" style="margin:4px 0">${esc(timerText(t).replace(/^ · /, '') || 'Sans délai')}</p>
-      <ol class="small" style="margin:6px 0 10px;padding-left:20px">${t.steps.map((s) => `<li>${s.kind === 'waiting' ? '⏳ ' : ''}${esc(s.title)}${s.ask ? ' ❓' : ''}</li>`).join('')}</ol>
-      <div class="row"><button type="button" class="primary" data-start>Démarrer</button><button type="button" data-edit>Modifier</button><button type="button" class="danger" data-remove>Supprimer</button></div>
+      ${stepList(t)}
+      <div class="row"><button type="button" class="primary" data-start>Démarrer</button><button type="button" data-edit>Modifier</button><button type="button" data-dup>Dupliquer</button><button type="button" data-share>Partager</button><button type="button" class="danger" data-remove>Supprimer</button></div>
+    </section>`).join('');
+  const libraryCards = library.map((e) => `
+    <section class="card" data-lib="${esc(e.key)}" aria-label="${esc(e.name)}">
+      <div class="row between"><strong>${esc(e.name)}</strong>${e.isNew ? '<span class="badge warn">Nouveau</span>' : e.added ? '<span class="badge">Déjà dans vos modèles</span>' : ''}</div>
+      <p class="muted small" style="margin:4px 0">${esc(e.description || '')}</p>
+      <p class="muted small" style="margin:4px 0">${e.steps.length} étape${e.steps.length > 1 ? 's' : ''}${esc(timerText(e))}</p>
+      ${stepList(e)}
+      <button type="button" class="${e.added ? '' : 'primary'}" data-lib-add>${e.added ? 'Ajouter une autre copie' : 'Ajouter à mes modèles'}</button>
     </section>`).join('');
   document.getElementById('main').innerHTML = `
     <p><a href="projects.html">← Projets</a></p>
-    ${cards || '<div class="empty"><p>Aucun modèle.</p></div>'}
-    <button type="button" class="block" data-new>➕ Nouveau modèle</button>
+    <h2 style="margin-top:0">Mes modèles</h2>
+    ${cards || '<div class="empty"><p>Aucun modèle pour l’instant.</p><p>Créez-en un, importez-en un, ou prenez-en un dans la bibliothèque ci-dessous.</p></div>'}
+    <div class="row"><button type="button" class="primary" data-new>➕ Nouveau modèle</button><button type="button" data-import>📥 Importer un modèle</button></div>
+    <details class="card" id="library" ${libOpen || newCount ? 'open' : ''}>
+      <summary>📚 Bibliothèque (${library.length})${newCount ? ` · <span class="badge warn">${newCount} nouveau${newCount > 1 ? 'x' : ''}</span>` : ''}</summary>
+      <p class="muted small">Des modèles prêts à l’emploi. « Ajouter » en fait une copie que vous pouvez modifier ou supprimer librement.</p>
+      ${libraryCards}
+    </details>
     <p class="muted small">❓ = une question est posée à la fin de l’étape. ⏳ = une attente. Les projets déjà démarrés gardent leur propre copie : modifier un modèle ne les change pas.</p>`;
+  // Les nouveautés viennent d'être montrées : elles ne seront plus signalées « nouveau » (ni sur la page Projets) à la prochaine visite.
+  if (newCount) markLibrarySeen();
+}
+
+// --- Partager et importer ------------------------------------------------------------------------
+
+function previewHtml(t) {
+  const exists = getTemplates().some((x) => x.name === t.name);
+  return `<div class="card"><strong>${esc(t.name)}</strong> <span class="badge">${t.steps.length} étape${t.steps.length > 1 ? 's' : ''}</span>
+    <p class="muted small" style="margin:4px 0">${esc(timerText(t).replace(/^ · /, '') || 'Sans délai')}</p>${stepList(t)}
+    ${exists ? '<p class="small">Vous avez déjà un modèle de ce nom : une copie sera ajoutée.</p>' : ''}</div>`;
+}
+
+function shareSheet(id) {
+  const template = getTemplates().find((t) => t.id === id);
+  if (!template) return;
+  const canShare = typeof navigator.share === 'function';
+  const sheet = openSheet({
+    title: `Partager « ${template.name} »`,
+    html: `<p class="muted small">Envoyez ce code ou ce fichier : l’autre personne le colle ou le choisit dans Modèles → Importer. Seul le contenu du modèle est partagé, jamais vos projets.</p>
+      <label for="share-code">Code du modèle</label>
+      <textarea id="share-code" readonly rows="4" spellcheck="false" aria-label="Code du modèle" placeholder="Préparation du code…"></textarea>
+      <div class="row" style="margin-top:8px"><button type="button" data-copy>Copier le code</button><button type="button" data-file>Télécharger le fichier</button>${canShare ? '<button type="button" data-native>Partager…</button>' : ''}</div>`,
+    submitLabel: 'Fermer',
+    hideCancel: true,
+    onSubmit: () => {},
+  });
+  const box = sheet.form.querySelector('#share-code');
+  let code = '';
+  buildTemplateCode(template).then((c) => { code = c; box.value = c; }, (err) => { box.value = ''; sheet.setMessage(err.message); });
+  sheet.form.querySelector('[data-copy]').addEventListener('click', async () => {
+    if (!code) return;
+    box.select();
+    try { await navigator.clipboard.writeText(code); sheet.setMessage('Code copié.'); } catch (e) { sheet.setMessage('Copiez le code sélectionné (appui long, puis Copier).'); }
+  });
+  sheet.form.querySelector('[data-file]').addEventListener('click', () => {
+    try {
+      downloadBlob(new Blob([JSON.stringify(templateToShare(template), null, 2)], { type: 'application/json' }), templateFileName(template.name));
+      sheet.setMessage('Fichier téléchargé.');
+    } catch (err) {
+      sheet.setMessage(err.message);
+    }
+  });
+  const native = sheet.form.querySelector('[data-native]');
+  if (native) {
+    native.addEventListener('click', async () => {
+      if (!code) return;
+      try { await navigator.share({ title: `Modèle GTD : ${template.name}`, text: code }); } catch (e) { /* partage annulé */ }
+    });
+  }
+}
+
+// Importer : on colle un code ou on choisit un fichier, on voit un aperçu, puis on confirme.
+function importSheet() {
+  let parsed = null;
+  const sheet = openSheet({
+    title: 'Importer un modèle',
+    html: `<label for="imp-code">Collez le code d’un modèle</label>
+      <textarea id="imp-code" name="code" rows="4" spellcheck="false" placeholder="GTDM1:…" data-autofocus></textarea>
+      <label for="imp-file">… ou choisissez un fichier</label>
+      <input id="imp-file" type="file" accept=".json,application/json">
+      <div id="imp-preview" role="status"></div>`,
+    submitLabel: 'Lire le modèle',
+    onSubmit: async (values, { form }) => {
+      if (parsed) {
+        saveTemplate(parsed);
+        showToast('Modèle importé ✓');
+        render();
+        return undefined;
+      }
+      if (!String(values.code || '').trim()) throw new Error('Collez un code ou choisissez un fichier.');
+      parsed = await readSharedTemplate(values.code);
+      form.querySelector('#imp-preview').innerHTML = previewHtml(parsed);
+      form.querySelector('button[type=submit]').textContent = 'Ajouter à mes modèles';
+      return 'keep';
+    },
+  });
+  const reset = () => {
+    parsed = null;
+    sheet.form.querySelector('#imp-preview').innerHTML = '';
+    sheet.form.querySelector('button[type=submit]').textContent = 'Lire le modèle';
+  };
+  sheet.form.querySelector('#imp-code').addEventListener('input', reset);
+  sheet.form.querySelector('#imp-file').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    if (file.size > MAX_SHARED_TEMPLATE_BYTES) { sheet.setMessage('Fichier trop volumineux pour un modèle.'); return; }
+    try {
+      sheet.form.querySelector('#imp-code').value = await file.text();
+      reset();
+      sheet.setMessage('');
+    } catch (err) {
+      sheet.setMessage('Lecture du fichier impossible.');
+    }
+  });
 }
 
 // --- Éditeur -------------------------------------------------------------------------------------
@@ -213,12 +330,19 @@ document.addEventListener('click', (e) => {
   const t = e.target;
   if (!editing) {
     const card = t.closest('[data-template]');
+    const lib = t.closest('[data-lib]');
+    const tpl = card && getTemplates().find((x) => x.id === card.dataset.template);
     if (t.closest('[data-new]')) { editing = toDraft(null); editError = ''; render(); }
-    else if (card && t.closest('[data-start]')) startSheet(card.dataset.template);
-    else if (card && t.closest('[data-edit]')) { editing = toDraft(getTemplates().find((x) => x.id === card.dataset.template)); editing.id = card.dataset.template; editError = ''; render(); }
-    else if (card && t.closest('[data-remove]')) {
-      const tpl = getTemplates().find((x) => x.id === card.dataset.template);
-      if (tpl && confirm(`Supprimer le modèle « ${tpl.name} » ? Les projets déjà démarrés ne sont pas touchés.`)) {
+    else if (t.closest('[data-import]')) importSheet();
+    else if (lib && t.closest('[data-lib-add]')) {
+      try { addLibraryTemplate(lib.dataset.lib); libOpen = true; showToast('Ajouté à vos modèles ✓'); render(); } catch (err) { showToast(err.message); }
+    }
+    else if (tpl && t.closest('[data-start]')) startSheet(tpl.id);
+    else if (tpl && t.closest('[data-edit]')) { editing = toDraft(tpl); editing.id = tpl.id; editError = ''; render(); }
+    else if (tpl && t.closest('[data-dup]')) { editing = toDraft(duplicateDraft(tpl)); editError = ''; render(); }
+    else if (tpl && t.closest('[data-share]')) shareSheet(tpl.id);
+    else if (tpl && t.closest('[data-remove]')) {
+      if (confirm(`Supprimer le modèle « ${tpl.name} » ? Les projets déjà démarrés ne sont pas touchés.`)) {
         try { removeTemplate(tpl.id); showToast('Modèle supprimé'); render(); } catch (err) { showToast(err.message); }
       }
     }
@@ -279,5 +403,7 @@ document.addEventListener('submit', (e) => {
     if (alert) alert.scrollIntoView({ block: 'center' });
   }
 });
+
+document.addEventListener('toggle', (e) => { if (e.target.id === 'library') libOpen = e.target.open; }, true);
 
 registerRender(() => { if (!editing) render(); });

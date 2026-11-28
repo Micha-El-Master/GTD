@@ -506,11 +506,15 @@ function cleanTemplate(template) {
   return { name, steps, timer: cleanTimer(template.timer, steps.length) };
 }
 
-// Modèles fournis. Copiés dans les données de l'utilisateur au premier usage, puis modifiables ou supprimables.
+// Modèles fournis : c'est la bibliothèque de l'application. Pour en ajouter un, ajoutez une entrée ci-dessous avec une `key` unique
+// et stable (elle sert à reconnaître « déjà ajouté » et « nouveau »). L'utilisateur l'ajoute à ses modèles quand il veut ;
+// ce qu'il ajoute est une copie, modifiable et supprimable.
 function builtinTemplates() {
   return [
     {
+      key: 'enseignement-continu', // identifiant stable : ne jamais le changer une fois publié
       name: 'Enseignement continu',
+      description: 'Recevoir un audio, l’écouter, prendre des notes et envoyer un résumé en 3 jours ; puis un nouveau tour, ou le test, les résultats et la partie suivante.',
       steps: [
         { title: 'Recevoir l’audio', kind: 'waiting', waitingFor: 'l’audio de l’enseignement', ask: null },
         { title: 'Écouter l’audio', kind: 'action', ask: null },
@@ -716,4 +720,29 @@ function projectContents(items, projectId) {
   const open = mine.filter((i) => i.status === 'next' || i.status === 'waiting' || i.status === 'someday').length;
   const done = mine.filter((i) => i.status === 'done').length;
   return { open, done, other: mine.length - open - done, total: mine.length };
+}
+
+// --- Bibliothèque, duplication, partage de modèles -----------------------------------------------------
+
+const MAX_LIBRARY_KEY = 60;
+
+// État de chaque modèle fourni : déjà ajouté (par sa clé, ou par son nom pour les copies d'avant la bibliothèque)
+// et nouveau (jamais vu, pas encore ajouté).
+function libraryStatus(entries, templates, seen) {
+  return entries.map((e) => {
+    const added = templates.some((t) => t.libraryKey === e.key || (!t.libraryKey && t.name === e.name));
+    return { ...e, added, isNew: !added && !seen.includes(e.key) };
+  });
+}
+
+// Brouillon d'un nouveau modèle copié d'un existant : mêmes étapes, nom « Copie de … », sans identifiant ni lien avec la bibliothèque.
+function duplicateDraft(template) {
+  const copy = JSON.parse(JSON.stringify({ name: template.name, steps: template.steps, timer: template.timer || null }));
+  copy.name = `Copie de ${template.name}`.slice(0, 80);
+  return copy;
+}
+
+// Enveloppe d'un modèle partagé (fichier ou code). Seuls le nom, les étapes et le délai voyagent : ni identifiant, ni données personnelles.
+function templateToShare(template) {
+  return { app: APP_NAME, kind: 'template', schemaVersion: DATA_SCHEMA_VERSION, template: cleanTemplate(template) };
 }
