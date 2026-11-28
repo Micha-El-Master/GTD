@@ -32,6 +32,10 @@ Modèle : un **élément** (`status` : `inbox`, `next`, `waiting`, `someday`, `r
 node serve.js   # puis ouvrir http://localhost:4174
 ```
 
+## Mise en ligne (GitHub Pages)
+
+Le workflow `.github/workflows/pages.yml` publie l'application à chaque push sur `main`, après les tests unitaires. Activation, une seule fois : dépôt → **Settings → Pages → Build and deployment → Source : GitHub Actions**. Tous les chemins de l'application sont relatifs : elle fonctionne dans le sous-dossier `/GTD/`.
+
 ## Tests
 
 ```bash
