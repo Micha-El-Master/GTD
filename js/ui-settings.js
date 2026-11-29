@@ -45,6 +45,13 @@ function renderSettings() {
       <p class="muted small">Pour une action avec échéance : ouvrez-la (✎ Modifier) puis « Agenda ».</p>
     </section>
 
+    <section class="card" id="dictee"><h2 style="margin-top:0">Dictée vocale</h2>
+      ${speechApi()
+        ? `<label class="inline-check" style="margin-top:0"><input type="checkbox" data-voice-consent ${settings.voiceConsent ? 'checked' : ''}> Autoriser la dictée vocale dans la capture</label>
+           <p class="muted small">${VOICE_NOTICE}</p>`
+        : '<p class="muted small">La dictée vocale n’est pas disponible dans ce navigateur : le micro n’apparaît pas dans la capture.</p>'}
+    </section>
+
     <section class="card" id="synchro"><h2 style="margin-top:0">Synchronisation (WebDAV)</h2>
       <p class="muted small">Facultatif. Garde une copie sur votre propre serveur WebDAV (Nextcloud, etc.) pour passer d’un appareil à l’autre. Envoi et récupération sont toujours manuels : rien n’est fusionné ni écrasé sans votre accord.</p>
       <form data-sync-form novalidate>
@@ -128,6 +135,10 @@ function showSyncError(err) {
 }
 
 document.addEventListener('change', (e) => {
+  if (e.target.matches('[data-voice-consent]')) {
+    saveSettings({ ...getSettings(), voiceConsent: e.target.checked });
+    showToast(e.target.checked ? 'Dictée autorisée' : 'Dictée désactivée : elle redemandera votre accord');
+  }
   if (e.target.id === 'review-day' || e.target.id === 'review-time') {
     const settings = getSettings();
     const day = Number(document.getElementById('review-day').value);

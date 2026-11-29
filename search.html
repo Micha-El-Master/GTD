@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Recherche · GTD</title>
+  <meta name="theme-color" content="#3b5bdb">
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="top">
+    <h1>Recherche</h1>
+    <p class="muted">Actions, projets, notes, horizons et modèles. Accents et majuscules ignorés.</p>
+  </header>
+  <main>
+    <form role="search" data-search-form novalidate>
+      <label for="q" class="visually-hidden">Rechercher</label>
+      <input id="q" name="q" type="search" placeholder="Ex. : plombier, budget, @téléphone…" autocomplete="off" enterkeyhint="search" data-autofocus>
+      <label class="inline-check"><input type="checkbox" id="inc-done" checked> Inclure les terminées</label>
+    </form>
+    <div id="results" aria-live="polite"></div>
+  </main>
+  <nav id="bottom-nav"></nav>
+  <script src="js/storage.js"></script>
+  <script src="js/gtd.js"></script>
+  <script src="js/app.js"></script>
+  <script src="js/edit.js"></script>
+  <script src="js/ui-search.js"></script>
+</body>
+</html>

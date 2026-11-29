@@ -838,3 +838,247 @@ function duplicateDraft(template) {
 function templateToShare(template) {
   return { app: APP_NAME, kind: 'template', schemaVersion: DATA_SCHEMA_VERSION, template: cleanTemplate(template) };
 }
+
+// --- Recherche globale -----------------------------------------------------------------------------------
+// Insensible à la casse et aux accents ; tous les mots saisis doivent être présents (dans n'importe quel champ).
+
+const SEARCH_MIN_CHARS = 2;
+const SEARCH_MAX_RESULTS = 200;
+const SEARCH_MAX_TERMS = 6;
+
+// Ordre et intitulés des groupes de résultats.
+const SEARCH_GROUPS = [
+  { id: 'next', label: 'Actions' },
+  { id: 'waiting', label: 'En attente' },
+  { id: 'inbox', label: 'Boîte de réception' },
+  { id: 'someday', label: 'Un jour / peut-être' },
+  { id: 'reference', label: 'Référence' },
+  { id: 'project', label: 'Projets' },
+  { id: 'horizon', label: 'Horizons' },
+  { id: 'template', label: 'Modèles' },
+  { id: 'done', label: 'Terminées' },
+];
+
+function foldChar(ch) {
+  return ch.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
+function foldText(text) {
+  let out = '';
+  for (const ch of String(text)) out += foldChar(ch);
+  return out;
+}
+
+// Texte « plié » (sans accents, en minuscules) et, pour chaque caractère plié, sa position dans le texte d'origine.
+function foldWithMap(text) {
+  const source = String(text);
+  const map = [];
+  let folded = '';
+  let at = 0;
+  for (const ch of source) {
+    const f = foldChar(ch);
+    for (let k = 0; k < f.length; k++) map.push(at);
+    folded += f;
+    at += ch.length;
+  }
+  map.push(source.length);
+  return { folded, map };
+}
+
+function searchTerms(query) {
+  const seen = new Set();
+  return foldText(query).split(/\s+/).filter((t) => t && !seen.has(t) && seen.add(t)).slice(0, SEARCH_MAX_TERMS);
+}
+
+// Plages [début, fin) du texte d'origine qui contiennent l'un des mots, fusionnées et triées.
+function findMatchRanges(text, terms) {
+  const { folded, map } = foldWithMap(text);
+  const raw = [];
+  for (const term of terms) {
+    if (!term) continue;
+    let from = 0;
+    for (;;) {
+      const at = folded.indexOf(term, from);
+      if (at < 0) break;
+      raw.push([map[at], map[at + term.length]]);
+      from = at + term.length;
+    }
+  }
+  raw.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const out = [];
+  for (const r of raw) {
+    const last = out[out.length - 1];
+    if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]);
+    else out.push([r[0], r[1]]);
+  }
+  return out;
+}
+
+// Extrait court autour de la première occurrence, avec des points de suspension aux bords coupés.
+function searchSnippet(text, terms, radius = 60) {
+  const source = String(text || '').replace(/\s+/g, ' ').trim();
+  if (source.length <= radius * 2) return source;
+  const ranges = findMatchRanges(source, terms);
+  const first = ranges.length ? ranges[0][0] : 0;
+  const start = Math.max(0, first - radius);
+  const end = Math.min(source.length, first + radius);
+  return `${start > 0 ? '…' : ''}${source.slice(start, end).trim()}${end < source.length ? '…' : ''}`;
+}
+
+// Cherche dans les actions, projets, horizons et modèles. Retourne les résultats classés (groupe, puis pertinence).
+// data : { items, projects, horizons, templates } ; options : { includeDone (défaut vrai), limit }.
+function searchData(data, query, options = {}) {
+  const terms = searchTerms(query);
+  if (!terms.length || String(query).trim().length < SEARCH_MIN_CHARS) return { terms, results: [], total: 0 };
+  const { items = [], projects = [], horizons = [], templates = [] } = data;
+  const includeDone = options.includeDone !== false;
+  const limit = options.limit || SEARCH_MAX_RESULTS;
+  const projectTitle = Object.fromEntries(projects.map((p) => [p.id, p.title]));
+  const horizonTitle = Object.fromEntries(horizons.map((h) => [h.id, h.title]));
+
+  // fields : [[texte, poids], …]. Un résultat doit contenir tous les mots ; le score récompense les mots du titre.
+  const rank = (fields, createdAt) => {
+    const folded = fields.map(([text, weight]) => [foldText(text || ''), weight]);
+    let score = 0;
+    for (const term of terms) {
+      let best = 0;
+      for (const [text, weight] of folded) if (text.includes(term) && weight > best) best = weight;
+      if (!best) return null; // un mot manque : pas un résultat
+      score += best;
+    }
+    const title = folded[0][0];
+    if (terms.every((t) => title.includes(t))) score += 5;
+    if (title.startsWith(terms[0])) score += 3;
+    return { score, createdAt: createdAt || '' };
+  };
+
+  const results = [];
+  for (const i of items) {
+    if (i.status === 'done' && !includeDone) continue;
+    const r = rank([[i.title, 10], [i.notes, 3], [i.context, 2], [i.waitingFor, 2], [projectTitle[i.projectId], 2]], i.createdAt);
+    if (r) results.push({ kind: 'item', group: i.status, id: i.id, title: i.title, notes: i.notes || '', context: i.context || '', project: projectTitle[i.projectId] || '', waitingFor: i.waitingFor || '', status: i.status, ...r });
+  }
+  for (const p of projects) {
+    const r = rank([[p.title, 10], [p.outcome, 3], [horizonTitle[p.areaId], 2], [horizonTitle[p.goalId], 2]], p.createdAt);
+    if (r) results.push({ kind: 'project', group: 'project', id: p.id, title: p.title, notes: p.outcome || '', status: p.status, ...r });
+  }
+  for (const h of horizons) {
+    const meta = HORIZONS.find((x) => x.level === h.level);
+    const r = rank([[h.title, 10], [h.notes, 3], [meta ? meta.label : '', 2]], h.createdAt);
+    if (r) results.push({ kind: 'horizon', group: 'horizon', id: h.id, title: h.title, notes: h.notes || '', level: meta ? meta.label : '', ...r });
+  }
+  for (const t of templates) {
+    const r = rank([[t.name, 10], [(t.steps || []).map((s) => s.title).join(' '), 3]], t.createdAt);
+    if (r) results.push({ kind: 'template', group: 'template', id: t.id, title: t.name, notes: (t.steps || []).map((s) => s.title).join(' · '), ...r });
+  }
+
+  const order = Object.fromEntries(SEARCH_GROUPS.map((g, n) => [g.id, n]));
+  results.sort((a, b) => (order[a.group] ?? 99) - (order[b.group] ?? 99) || b.score - a.score || (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
+  return { terms, results: results.slice(0, limit), total: results.length };
+}
+
+// --- Capture en rafale et dictée -------------------------------------------------------------------------
+
+const MAX_CAPTURE_LINES = 100;
+
+// Texte collé ou dicté → un titre par ligne. Les puces et numéros d'une liste (« - », « • », « 1. », « [ ] », « ☐ »…) sont retirés.
+function splitCaptureLines(text) {
+  const marker = /^\s*(?:[-*•‣◦–—]|\d{1,3}[.)]|\[[ xX]?\]|[☐☑☒□])\s+/;
+  const out = [];
+  for (const raw of String(text ?? '').split(/\r?\n/)) {
+    const line = raw.replace(marker, '').trim().replace(/\s+/g, ' ');
+    if (line) out.push(line.slice(0, MAX_TITLE));
+  }
+  return out;
+}
+
+// Ajoute une phrase dictée à la saisie en cours : sur une nouvelle ligne, avec une majuscule initiale.
+function appendTranscript(current, transcript) {
+  const phrase = String(transcript || '').trim().replace(/\s+/g, ' ');
+  const before = String(current || '').replace(/\s+$/, '');
+  if (!phrase) return before;
+  const text = phrase.charAt(0).toUpperCase() + phrase.slice(1);
+  return before ? `${before}\n${text}` : text;
+}
+
+// --- Revue guidée pas à pas ------------------------------------------------------------------------------
+// Les files à traiter sont toujours calculées depuis les données : après chaque décision (ou une annulation), elles se mettent à jour.
+
+const GUIDED_STAGES = [
+  { id: 'intro', label: 'Préparation' },
+  { id: 'collect', label: 'Rassembler le vrac' },
+  { id: 'inbox', label: 'Boîte de réception' },
+  { id: 'overdue', label: 'Actions échues' },
+  { id: 'projects', label: 'Projets' },
+  { id: 'waiting', label: 'En attente' },
+  { id: 'someday', label: 'Un jour / peut-être' },
+  { id: 'horizons', label: 'Horizons' },
+  { id: 'finish', label: 'Bilan' },
+];
+const GUIDED_ALWAYS = ['intro', 'collect', 'finish']; // étapes toujours proposées, même sans élément à traiter
+
+function byOldest(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+// Éléments à voir à chaque étape. Les projets bloqués passent d'abord ; les attentes les plus anciennes aussi.
+function guidedQueues(data, today) {
+  const { items, projects, horizons = [], settings = {} } = data;
+  const activeIds = new Set(projects.filter((p) => p.status === 'active').map((p) => p.id));
+  const inOpenProject = (i) => !i.projectId || activeIds.has(i.projectId);
+  const health = projectHealth(projects, items);
+  return {
+    inbox: items.filter((i) => i.status === 'inbox').sort((a, b) => byOldest(a.createdAt, b.createdAt)),
+    overdue: items.filter((i) => i.status === 'next' && i.dueDate && i.dueDate < today && inOpenProject(i)).sort((a, b) => byOldest(a.dueDate, b.dueDate)),
+    projects: health
+      .slice()
+      .sort((a, b) => Number(b.stalled) - Number(a.stalled) || a.project.title.localeCompare(b.project.title, 'fr'))
+      .map((h) => h.project),
+    waiting: items.filter((i) => i.status === 'waiting' && inOpenProject(i)).sort((a, b) => byOldest(a.waitingSince || '', b.waitingSince || '')),
+    someday: somedayDue(items, today).sort((a, b) => byOldest(a.reviewAt || '', b.reviewAt || '')),
+    horizons: horizonsStatus(horizons, settings, today).filter((h) => h.due),
+  };
+}
+
+// Étapes proposées maintenant : celles qui ont quelque chose à traiter, plus l'introduction, la collecte et le bilan.
+function guidedPlan(data, today) {
+  const queues = guidedQueues(data, today);
+  return GUIDED_STAGES
+    .map((stage) => ({ ...stage, count: GUIDED_ALWAYS.includes(stage.id) ? null : queues[stage.id].length }))
+    .filter((stage) => GUIDED_ALWAYS.includes(stage.id) || stage.count > 0);
+}
+
+// Étape suivante (dir = 1) ou précédente (dir = -1) parmi les étapes proposées, dans l'ordre de la méthode. null aux extrémités.
+function guidedNeighbor(plan, currentId, dir) {
+  const offered = plan.map((s) => s.id);
+  const order = GUIDED_STAGES.map((s) => s.id);
+  for (let i = order.indexOf(currentId) + dir; i >= 0 && i < order.length; i += dir) {
+    if (offered.includes(order[i])) return order[i];
+  }
+  return null;
+}
+
+function emptyGuidedStats() {
+  return { captured: 0, done: 0, postponed: 0, deleted: 0, kept: 0, activated: 0, received: 0, nudged: 0, projectsReviewed: 0, actionsAdded: 0, projectsDone: 0, projectsParked: 0, horizons: 0 };
+}
+
+// Phrases du bilan : seulement ce qui s'est passé.
+function guidedSummaryLines(stats) {
+  const n = (v, one, many) => `${v} ${v > 1 ? many : one}`;
+  const lines = [
+    [stats.captured, (v) => `${n(v, 'idée capturée', 'idées capturées')}`],
+    [stats.done, (v) => `${n(v, 'action terminée', 'actions terminées')}`],
+    [stats.postponed, (v) => `${n(v, 'échéance reportée', 'échéances reportées')}`],
+    [stats.deleted, (v) => `${n(v, 'élément supprimé', 'éléments supprimés')}`],
+    [stats.kept, (v) => `${n(v, 'élément gardé tel quel', 'éléments gardés tels quels')}`],
+    [stats.activated, (v) => `${n(v, 'élément remis en action', 'éléments remis en action')}`],
+    [stats.received, (v) => `${n(v, 'attente reçue', 'attentes reçues')}`],
+    [stats.nudged, (v) => `${n(v, 'relance faite', 'relances faites')}`],
+    [stats.projectsReviewed, (v) => `${n(v, 'projet relu', 'projets relus')}`],
+    [stats.actionsAdded, (v) => `${n(v, 'prochaine action ajoutée', 'prochaines actions ajoutées')}`],
+    [stats.projectsDone, (v) => `${n(v, 'projet terminé', 'projets terminés')}`],
+    [stats.projectsParked, (v) => `${n(v, 'projet mis de côté', 'projets mis de côté')}`],
+    [stats.horizons, (v) => `${n(v, 'horizon relu', 'horizons relus')}`],
+  ];
+  return lines.filter(([v]) => v > 0).map(([v, f]) => f(v));
+}

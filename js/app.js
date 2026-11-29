@@ -13,6 +13,19 @@ function linkify(text) {
   });
 }
 
+// Texte échappé avec les mots trouvés entourés de <mark> (accents et casse ignorés).
+function highlightHtml(text, terms) {
+  const source = String(text ?? '');
+  const ranges = findMatchRanges(source, terms || []);
+  let out = '';
+  let at = 0;
+  for (const [a, b] of ranges) {
+    out += esc(source.slice(at, a)) + '<mark>' + esc(source.slice(a, b)) + '</mark>';
+    at = b;
+  }
+  return out + esc(source.slice(at));
+}
+
 function resolveTheme(setting) {
   if (setting === 'dark' || setting === 'light') return setting;
   return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
@@ -144,18 +157,26 @@ function restoreData(snap) {
 }
 
 // Exécute une modification, prévient la page, et propose « Annuler » quelques secondes.
-function runWithUndo(message, fn) {
+// `onUndo` (facultatif) prévient l'appelant quand l'utilisateur annule (ex. pour corriger un compteur).
+function runWithUndo(message, fn, onUndo) {
   const before = snapshotData();
   const result = fn();
   notifyChanged();
-  showToast(typeof message === 'function' ? message(result) : message, { undo: () => { restoreData(before); notifyChanged(); showToast('Annulé'); } });
+  showToast(typeof message === 'function' ? message(result) : message, {
+    undo: () => {
+      restoreData(before);
+      notifyChanged();
+      if (onUndo) onUndo();
+      showToast('Annulé');
+    },
+  });
   return result;
 }
 
 // --- Feuille modale générique ------------------------------------------------------------------
 
 // onSubmit(valeurs, { close, setMessage }) : lever une Error affiche son message dans la feuille ; retourner 'keep' la garde ouverte.
-function openSheet({ title, html, submitLabel = 'Enregistrer', cancelLabel = 'Annuler', hideCancel = false, extra = '', onSubmit }) {
+function openSheet({ title, html, submitLabel = 'Enregistrer', cancelLabel = 'Annuler', hideCancel = false, extra = '', onSubmit, onClose }) {
   clearToast(); // une notification ne doit pas recouvrir la feuille
   const previous = document.activeElement;
   const backdrop = document.createElement('div');
@@ -178,6 +199,7 @@ function openSheet({ title, html, submitLabel = 'Enregistrer', cancelLabel = 'An
   const close = () => {
     backdrop.remove();
     document.removeEventListener('keydown', onKey);
+    if (onClose) onClose();
     if (previous && previous.focus && document.contains(previous)) previous.focus();
   };
   const onKey = (e) => {
@@ -209,32 +231,154 @@ function openSheet({ title, html, submitLabel = 'Enregistrer', cancelLabel = 'An
   return { close, form, setMessage };
 }
 
-// Capture rapide : on tape, Entrée valide, le champ se vide et reste actif pour enchaîner (vider sa tête).
+// --- Dictée vocale -------------------------------------------------------------------------------------
+// Utilise la reconnaissance vocale du navigateur. Sur la plupart des navigateurs (Chrome, Edge, Safari), l'audio est envoyé à un
+// service en ligne pour être transcrit : on ne la lance donc qu'après un consentement explicite, que l'on peut retirer dans les Réglages.
+
+function speechApi() {
+  return window.SpeechRecognition || window.webkitSpeechRecognition || null;
+}
+
+function voiceErrorMessage(code) {
+  return {
+    'not-allowed': 'Micro refusé : autorisez-le pour ce site dans les réglages du navigateur.',
+    'service-not-allowed': 'Micro refusé : autorisez-le pour ce site dans les réglages du navigateur.',
+    'no-speech': 'Rien entendu. Réessayez.',
+    'audio-capture': 'Aucun micro détecté.',
+    network: 'La dictée a besoin d’une connexion internet.',
+    'language-not-supported': 'Le français n’est pas pris en charge par ce navigateur.',
+  }[code] || 'Dictée impossible pour l’instant.';
+}
+
+const VOICE_NOTICE = 'La dictée utilise le service de reconnaissance vocale de votre navigateur. Sur la plupart des navigateurs, <strong>votre voix est envoyée à un serveur en ligne</strong> (par exemple celui de Google pour Chrome) pour être transcrite. L’appli n’enregistre ni ne conserve l’audio. Vous pouvez retirer ce choix dans les Réglages.';
+
+// Capture rapide : on tape ou on dicte, Entrée valide, le champ se vide et reste actif pour enchaîner (vider sa tête).
+// Une liste collée (une idée par ligne) crée un élément par ligne ; Maj+Entrée ajoute une ligne.
 function openCapture() {
   if (document.querySelector('.sheet-backdrop')) return;
   let captured = 0;
-  openSheet({
+  let recognition = null;
+  const voice = !!speechApi();
+  const stopListening = () => {
+    if (!recognition) return;
+    try { recognition.abort ? recognition.abort() : recognition.stop(); } catch (e) { /* déjà arrêtée */ }
+    recognition = null;
+  };
+  const sheet = openSheet({
     title: 'Capturer',
     html: `<label for="capture-input" class="visually-hidden">Ce qui vous occupe l’esprit</label>
-      <input id="capture-input" name="title" type="text" maxlength="${MAX_TITLE}" placeholder="Une idée, une tâche, un engagement…" autocomplete="off" enterkeyhint="send" data-autofocus>`,
+      <div class="row capture-row">
+        <textarea id="capture-input" name="title" rows="1" maxlength="${MAX_TITLE * MAX_CAPTURE_LINES}" placeholder="Une idée, une tâche, un engagement… (une liste collée crée un élément par ligne)" autocomplete="off" enterkeyhint="send" data-autofocus></textarea>
+        ${voice ? '<button type="button" class="mic" data-mic aria-label="Dicter" aria-pressed="false">🎤</button>' : ''}
+      </div>
+      <p class="muted small" id="capture-hint" aria-live="polite"></p>
+      <div class="card warn" id="voice-consent" role="group" aria-label="Dictée vocale" hidden>
+        <p class="small" style="margin-top:0">${VOICE_NOTICE}</p>
+        <div class="row"><button type="button" class="primary small" data-voice-yes>Activer la dictée</button><button type="button" class="small" data-voice-no>Non merci</button></div>
+      </div>`,
     submitLabel: 'Capturer',
     cancelLabel: 'Fermer',
+    onClose: stopListening,
     onSubmit: (values, { form, setMessage }) => {
       const input = form.querySelector('#capture-input');
-      const item = captureItem(values.title);
-      if (!item) {
-        setMessage(String(values.title || '').trim() ? 'Enregistrement impossible (stockage plein ou bloqué).' : 'Écrivez quelque chose à capturer.');
+      const lines = splitCaptureLines(values.title);
+      if (!lines.length) {
+        setMessage('Écrivez quelque chose à capturer.');
         input.focus();
         return 'keep';
       }
-      captured++;
-      clearToast(); // un « Annuler » en cours restaurerait l'état d'avant et ferait disparaître cette capture
+      if (lines.length > MAX_CAPTURE_LINES) {
+        setMessage(`Trop de lignes (${lines.length}) : ${MAX_CAPTURE_LINES} au maximum à la fois.`);
+        input.focus();
+        return 'keep';
+      }
+      const created = captureItems(lines);
+      if (!created) {
+        setMessage('Enregistrement impossible (stockage plein ou bloqué).');
+        input.focus();
+        return 'keep';
+      }
+      captured += created.length;
+      clearToast(); // un « Annuler » en cours restaurerait l'état d'avant et ferait disparaître ces captures
       input.value = '';
+      grow();
+      updateHint();
       setMessage(`${captured} capturé${captured > 1 ? 's' : ''} — vous pouvez continuer.`);
       input.focus();
       notifyChanged({ background: true });
       return 'keep';
     },
+  });
+  const form = sheet.form;
+  const input = form.querySelector('#capture-input');
+  const hint = form.querySelector('#capture-hint');
+
+  function grow() {
+    input.style.height = 'auto';
+    input.style.height = `${Math.min(input.scrollHeight, 160)}px`;
+  }
+  function updateHint() {
+    const n = splitCaptureLines(input.value).length;
+    hint.textContent = n > 1 ? `${n} éléments seront créés.` : '';
+  }
+  input.addEventListener('input', () => { grow(); updateHint(); });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      form.requestSubmit();
+    }
+  });
+
+  if (!voice) return;
+  const mic = form.querySelector('[data-mic]');
+  const consent = form.querySelector('#voice-consent');
+  const startListening = () => {
+    const Recognition = speechApi();
+    const rec = new Recognition();
+    let failed = false;
+    rec.lang = 'fr-FR';
+    rec.interimResults = false;
+    rec.continuous = false;
+    rec.maxAlternatives = 1;
+    rec.onstart = () => { mic.setAttribute('aria-pressed', 'true'); mic.classList.add('listening'); sheet.setMessage('Je vous écoute…'); };
+    rec.onresult = (e) => {
+      const text = Array.from(e.results || []).filter((r) => r.isFinal === undefined || r.isFinal).map((r) => (r[0] ? r[0].transcript : '')).join(' ');
+      input.value = appendTranscript(input.value, text);
+      grow();
+      updateHint();
+    };
+    rec.onerror = (e) => {
+      failed = true;
+      if (e.error !== 'aborted') sheet.setMessage(voiceErrorMessage(e.error));
+    };
+    rec.onend = () => {
+      if (recognition === rec) recognition = null;
+      mic.setAttribute('aria-pressed', 'false');
+      mic.classList.remove('listening');
+      if (!failed) sheet.setMessage('');
+      input.focus();
+    };
+    recognition = rec;
+    try {
+      rec.start();
+    } catch (err) {
+      recognition = null;
+      sheet.setMessage(voiceErrorMessage('')); // déjà en cours ou refusé
+    }
+  };
+  mic.addEventListener('click', () => {
+    if (recognition) { recognition.stop(); return; }
+    if (!getSettings().voiceConsent) { consent.hidden = false; consent.querySelector('[data-voice-yes]').focus(); return; }
+    startListening();
+  });
+  consent.querySelector('[data-voice-yes]').addEventListener('click', () => {
+    saveSettings({ ...getSettings(), voiceConsent: true });
+    consent.hidden = true;
+    startListening();
+  });
+  consent.querySelector('[data-voice-no]').addEventListener('click', () => {
+    consent.hidden = true;
+    input.focus();
   });
 }
 
@@ -294,7 +438,7 @@ async function promptInstall() {
 }
 
 // Numéro de version affiché dans les Réglages. À garder identique au suffixe de CACHE_NAME dans sw.js (un test le vérifie).
-const APP_VERSION = '6';
+const APP_VERSION = '7';
 
 let swRegistration = null;
 let lastUpdateCheck = Date.now();
@@ -382,16 +526,18 @@ function completeMessage(res) {
 }
 
 // Termine une action ou une attente, partout dans l'appli. Une étape de cycle qui pose une question ouvre d'abord la question.
-function completeFlow(id) {
+// hooks (facultatif) : { onDone } une fois terminée, { onUndo } si l'utilisateur annule.
+function completeFlow(id, hooks = {}) {
   try {
-    runWithUndo(completeMessage, () => completeAction(id));
+    runWithUndo(completeMessage, () => completeAction(id), hooks.onUndo);
+    if (hooks.onDone) hooks.onDone();
   } catch (err) {
-    if (err.code === 'answer') openAnswerSheet(id);
+    if (err.code === 'answer') openAnswerSheet(id, hooks);
     else showToast(err.message);
   }
 }
 
-function openAnswerSheet(id) {
+function openAnswerSheet(id, hooks = {}) {
   const item = getItems().find((i) => i.id === id);
   const project = item && getProjects().find((p) => p.id === item.projectId);
   const ask = project && project.flow && project.flow.steps[item.flowStep] && project.flow.steps[item.flowStep].ask;
@@ -403,7 +549,8 @@ function openAnswerSheet(id) {
     html: `<p class="muted small">Étape terminée : ${esc(item.title)}</p><div class="stack" role="radiogroup" aria-label="${esc(ask.question)}">${options}</div>${result}`,
     submitLabel: 'Valider',
     onSubmit: (v) => {
-      runWithUndo(completeMessage, () => completeAction(id, { option: v.option, result: v.result }));
+      runWithUndo(completeMessage, () => completeAction(id, { option: v.option, result: v.result }), hooks.onUndo);
+      if (hooks.onDone) hooks.onDone();
     },
   });
 }
@@ -449,11 +596,39 @@ function handleFilterClick(target) {
   return true;
 }
 
+// Lien de recherche dans l'en-tête de chaque page (sauf la page de recherche), et raccourci « / » sur ordinateur.
+function renderSearchLink() {
+  const header = document.querySelector('header.top');
+  if (!header || header.querySelector('.search-link') || /search\.html$/.test(location.pathname)) return;
+  const link = document.createElement('a');
+  link.className = 'search-link';
+  link.href = 'search.html';
+  link.setAttribute('aria-label', 'Rechercher');
+  link.textContent = '🔍';
+  header.appendChild(link);
+}
+
+function isTypingTarget(el) {
+  return !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey || isTypingTarget(e.target) || document.querySelector('.sheet-backdrop')) return;
+  e.preventDefault();
+  if (/search\.html$/.test(location.pathname)) {
+    const input = document.getElementById('q');
+    if (input) input.focus();
+  } else {
+    location.href = 'search.html';
+  }
+});
+
 applyTheme();
 
 document.addEventListener('DOMContentLoaded', () => {
   applyTheme();
   renderBottomNav();
+  renderSearchLink();
   registerServiceWorker();
   handleUrlActions();
   ensurePersistentStorage();

@@ -195,15 +195,7 @@ document.addEventListener('click', (e) => {
     } else if (holder && e.target.closest('[data-finish]')) {
       const open = getItems().filter((i) => i.projectId === holder.dataset.project && (i.status === 'next' || i.status === 'waiting')).length;
       if (open && !confirm(`Ce projet a encore ${open} action${open > 1 ? 's' : ''} ouverte${open > 1 ? 's' : ''}. Les terminer avec le projet ?`)) return;
-      runWithUndo('Projet terminé 🎉', () => {
-        const today = todayISO();
-        const pid = holder.dataset.project;
-        // Les actions répétées ne se re-créent pas : terminer le projet les termine pour de bon.
-        const items = getItems().map((i) => (i.projectId === pid && (i.status === 'next' || i.status === 'waiting') ? { ...i, status: 'done', doneAt: today, repeat: null } : i));
-        if (!saveItems(items)) throw new Error('Impossible d’enregistrer');
-        const project = getProjects().find((x) => x.id === pid);
-        updateProject(pid, { status: 'done', doneAt: today, ...(project && project.flow ? { flow: { ...project.flow, finished: true } } : {}) });
-      });
+      runWithUndo('Projet terminé 🎉', () => finishProject(holder.dataset.project));
     } else if (holder && e.target.closest('[data-park]')) {
       runWithUndo('Projet mis de côté', () => updateProject(holder.dataset.project, { status: 'someday' }));
     } else if (holder && e.target.closest('[data-activate]')) {

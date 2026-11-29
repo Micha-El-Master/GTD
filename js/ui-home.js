@@ -34,7 +34,7 @@ function renderHome() {
 
   const alerts = [];
   if (s.inbox > 0) alerts.push(`<div class="card"><strong>${s.inbox} élément${s.inbox > 1 ? 's' : ''} à clarifier.</strong> <a href="inbox.html">Vider la boîte</a></div>`);
-  if (s.reviewDue) alerts.push(`<div class="card warn"><strong>Revue hebdomadaire à faire</strong>${s.lastReview ? ` (dernière : ${esc(formatDateFr(s.lastReview, false))})` : ''}. <a href="review.html">Commencer</a></div>`);
+  if (s.reviewDue) alerts.push(`<div class="card warn"><strong>Revue hebdomadaire à faire</strong>${s.lastReview ? ` (dernière : ${esc(formatDateFr(s.lastReview, false))})` : ''}. <a href="review.html?guided=1">Commencer</a></div>`);
   if (shouldRemindBackup()) alerts.push('<div class="card warn"><strong>Pensez à sauvegarder vos données.</strong> Elles ne sont que dans ce navigateur. <a href="settings.html#sauvegarde">Sauvegarder</a></div>');
   if (s.overdue > 0) alerts.push(`<div class="card warn"><strong>${s.overdue} échéance${s.overdue > 1 ? 's' : ''} dépassée${s.overdue > 1 ? 's' : ''}.</strong> <a href="actions.html">Voir les actions</a></div>`);
   document.getElementById('alerts').innerHTML = alerts.join('');
