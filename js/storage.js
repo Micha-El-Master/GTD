@@ -146,7 +146,6 @@ function getSettings() {
     theme: 'auto',
     contexts: DEFAULT_CONTEXTS,
     horizonReviews: {},
-    voiceConsent: false, // l'utilisateur a accepté d'utiliser la dictée vocale du navigateur (qui peut envoyer l'audio en ligne)
     templatesSeeded: false, // les modèles fournis ont déjà été copiés (ne pas les remettre après suppression)
     librarySeen: null, // clés des modèles de la bibliothèque déjà vus ; null = jamais initialisé
     reviewDay: 5, // jour de la revue hebdomadaire (0 = dimanche … 6 = samedi) : vendredi
@@ -159,7 +158,7 @@ function getSettings() {
   if (!Array.isArray(merged.contexts)) merged.contexts = DEFAULT_CONTEXTS;
   if (!isPlainObject(merged.horizonReviews)) merged.horizonReviews = {};
   if (merged.librarySeen !== null && !Array.isArray(merged.librarySeen)) merged.librarySeen = null;
-  if (typeof merged.voiceConsent !== 'boolean') merged.voiceConsent = false;
+  delete merged.voiceConsent; // ancien réglage de la dictée vocale (supprimée) : on l'oublie, il disparaît à la prochaine sauvegarde
   if (!Number.isInteger(merged.reviewDay) || merged.reviewDay < 0 || merged.reviewDay > 6) merged.reviewDay = 5;
   if (typeof merged.reviewTime !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(merged.reviewTime)) merged.reviewTime = '16:00';
   return merged;
@@ -537,7 +536,6 @@ function validateImportData(data) {
   if (d.settings !== undefined) {
     if (!isPlainObject(d.settings)) throw new Error('Réglages invalides');
     const st = d.settings;
-    if (st.voiceConsent !== undefined && typeof st.voiceConsent !== 'boolean') throw new Error('Choix de dictée invalide');
     if (st.reviewDay !== undefined && (!Number.isInteger(st.reviewDay) || st.reviewDay < 0 || st.reviewDay > 6)) throw new Error('Jour de revue invalide');
     if (st.reviewTime !== undefined && !/^([01]\d|2[0-3]):[0-5]\d$/.test(st.reviewTime)) throw new Error('Heure de revue invalide');
     const seen = st.librarySeen;

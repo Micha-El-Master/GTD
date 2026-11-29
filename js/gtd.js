@@ -977,11 +977,11 @@ function searchData(data, query, options = {}) {
   return { terms, results: results.slice(0, limit), total: results.length };
 }
 
-// --- Capture en rafale et dictée -------------------------------------------------------------------------
+// --- Capture en rafale -------------------------------------------------------------------------
 
 const MAX_CAPTURE_LINES = 100;
 
-// Texte collé ou dicté → un titre par ligne. Les puces et numéros d'une liste (« - », « • », « 1. », « [ ] », « ☐ »…) sont retirés.
+// Texte collé → un titre par ligne. Les puces et numéros d'une liste (« - », « • », « 1. », « [ ] », « ☐ »…) sont retirés.
 function splitCaptureLines(text) {
   const marker = /^\s*(?:[-*•‣◦–—]|\d{1,3}[.)]|\[[ xX]?\]|[☐☑☒□])\s+/;
   const out = [];
@@ -990,15 +990,6 @@ function splitCaptureLines(text) {
     if (line) out.push(line.slice(0, MAX_TITLE));
   }
   return out;
-}
-
-// Ajoute une phrase dictée à la saisie en cours : sur une nouvelle ligne, avec une majuscule initiale.
-function appendTranscript(current, transcript) {
-  const phrase = String(transcript || '').trim().replace(/\s+/g, ' ');
-  const before = String(current || '').replace(/\s+$/, '');
-  if (!phrase) return before;
-  const text = phrase.charAt(0).toUpperCase() + phrase.slice(1);
-  return before ? `${before}\n${text}` : text;
 }
 
 // --- Revue guidée pas à pas ------------------------------------------------------------------------------

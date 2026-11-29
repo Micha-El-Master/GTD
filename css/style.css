@@ -154,12 +154,9 @@ mark { background: var(--warn-soft); color: inherit; border-radius: 3px; padding
 .result-title { background: none; border: 0; padding: 0; min-height: 0; text-align: left; font: inherit; font-weight: 600; color: var(--text); cursor: pointer; display: inline; }
 .result-title:hover { text-decoration: underline; }
 
-/* Capture : zone multi-lignes et micro */
+/* Capture : zone multi-lignes */
 .capture-row { flex-wrap: nowrap; align-items: flex-start; }
 #capture-input { flex: 1; min-width: 0; min-height: 44px; max-height: 160px; resize: none; overflow-y: auto; line-height: 1.4; }
-.mic { flex: none; width: 44px; height: 44px; padding: 0; border-radius: 50%; font-size: 1.2rem; }
-.mic.listening { background: var(--danger); border-color: var(--danger); animation: listening 1.2s ease-in-out infinite; }
-@keyframes listening { 50% { box-shadow: 0 0 0 8px rgba(201, 42, 42, .25); } }
 
 /* Revue guidée */
 .guided-progress { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; }

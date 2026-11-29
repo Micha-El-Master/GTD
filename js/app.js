@@ -176,7 +176,7 @@ function runWithUndo(message, fn, onUndo) {
 // --- Feuille modale générique ------------------------------------------------------------------
 
 // onSubmit(valeurs, { close, setMessage }) : lever une Error affiche son message dans la feuille ; retourner 'keep' la garde ouverte.
-function openSheet({ title, html, submitLabel = 'Enregistrer', cancelLabel = 'Annuler', hideCancel = false, extra = '', onSubmit, onClose }) {
+function openSheet({ title, html, submitLabel = 'Enregistrer', cancelLabel = 'Annuler', hideCancel = false, extra = '', onSubmit }) {
   clearToast(); // une notification ne doit pas recouvrir la feuille
   const previous = document.activeElement;
   const backdrop = document.createElement('div');
@@ -199,7 +199,6 @@ function openSheet({ title, html, submitLabel = 'Enregistrer', cancelLabel = 'An
   const close = () => {
     backdrop.remove();
     document.removeEventListener('keydown', onKey);
-    if (onClose) onClose();
     if (previous && previous.focus && document.contains(previous)) previous.focus();
   };
   const onKey = (e) => {
@@ -231,54 +230,20 @@ function openSheet({ title, html, submitLabel = 'Enregistrer', cancelLabel = 'An
   return { close, form, setMessage };
 }
 
-// --- Dictée vocale -------------------------------------------------------------------------------------
-// Utilise la reconnaissance vocale du navigateur. Sur la plupart des navigateurs (Chrome, Edge, Safari), l'audio est envoyé à un
-// service en ligne pour être transcrit : on ne la lance donc qu'après un consentement explicite, que l'on peut retirer dans les Réglages.
-
-function speechApi() {
-  return window.SpeechRecognition || window.webkitSpeechRecognition || null;
-}
-
-function voiceErrorMessage(code) {
-  return {
-    'not-allowed': 'Micro refusé : autorisez-le pour ce site dans les réglages du navigateur.',
-    'service-not-allowed': 'Micro refusé : autorisez-le pour ce site dans les réglages du navigateur.',
-    'no-speech': 'Rien entendu. Réessayez.',
-    'audio-capture': 'Aucun micro détecté.',
-    network: 'La dictée a besoin d’une connexion internet.',
-    'language-not-supported': 'Le français n’est pas pris en charge par ce navigateur.',
-  }[code] || 'Dictée impossible pour l’instant.';
-}
-
-const VOICE_NOTICE = 'La dictée utilise le service de reconnaissance vocale de votre navigateur. Sur la plupart des navigateurs, <strong>votre voix est envoyée à un serveur en ligne</strong> (par exemple celui de Google pour Chrome) pour être transcrite. L’appli n’enregistre ni ne conserve l’audio. Vous pouvez retirer ce choix dans les Réglages.';
-
-// Capture rapide : on tape ou on dicte, Entrée valide, le champ se vide et reste actif pour enchaîner (vider sa tête).
+// Capture rapide : on tape, Entrée valide, le champ se vide et reste actif pour enchaîner (vider sa tête).
 // Une liste collée (une idée par ligne) crée un élément par ligne ; Maj+Entrée ajoute une ligne.
 function openCapture() {
   if (document.querySelector('.sheet-backdrop')) return;
   let captured = 0;
-  let recognition = null;
-  const voice = !!speechApi();
-  const stopListening = () => {
-    if (!recognition) return;
-    try { recognition.abort ? recognition.abort() : recognition.stop(); } catch (e) { /* déjà arrêtée */ }
-    recognition = null;
-  };
   const sheet = openSheet({
     title: 'Capturer',
     html: `<label for="capture-input" class="visually-hidden">Ce qui vous occupe l’esprit</label>
       <div class="row capture-row">
         <textarea id="capture-input" name="title" rows="1" maxlength="${MAX_TITLE * MAX_CAPTURE_LINES}" placeholder="Une idée, une tâche, un engagement… (une liste collée crée un élément par ligne)" autocomplete="off" enterkeyhint="send" data-autofocus></textarea>
-        ${voice ? '<button type="button" class="mic" data-mic aria-label="Dicter" aria-pressed="false">🎤</button>' : ''}
       </div>
-      <p class="muted small" id="capture-hint" aria-live="polite"></p>
-      <div class="card warn" id="voice-consent" role="group" aria-label="Dictée vocale" hidden>
-        <p class="small" style="margin-top:0">${VOICE_NOTICE}</p>
-        <div class="row"><button type="button" class="primary small" data-voice-yes>Activer la dictée</button><button type="button" class="small" data-voice-no>Non merci</button></div>
-      </div>`,
+      <p class="muted small" id="capture-hint" aria-live="polite"></p>`,
     submitLabel: 'Capturer',
     cancelLabel: 'Fermer',
-    onClose: stopListening,
     onSubmit: (values, { form, setMessage }) => {
       const input = form.querySelector('#capture-input');
       const lines = splitCaptureLines(values.title);
@@ -327,58 +292,6 @@ function openCapture() {
       e.preventDefault();
       form.requestSubmit();
     }
-  });
-
-  if (!voice) return;
-  const mic = form.querySelector('[data-mic]');
-  const consent = form.querySelector('#voice-consent');
-  const startListening = () => {
-    const Recognition = speechApi();
-    const rec = new Recognition();
-    let failed = false;
-    rec.lang = 'fr-FR';
-    rec.interimResults = false;
-    rec.continuous = false;
-    rec.maxAlternatives = 1;
-    rec.onstart = () => { mic.setAttribute('aria-pressed', 'true'); mic.classList.add('listening'); sheet.setMessage('Je vous écoute…'); };
-    rec.onresult = (e) => {
-      const text = Array.from(e.results || []).filter((r) => r.isFinal === undefined || r.isFinal).map((r) => (r[0] ? r[0].transcript : '')).join(' ');
-      input.value = appendTranscript(input.value, text);
-      grow();
-      updateHint();
-    };
-    rec.onerror = (e) => {
-      failed = true;
-      if (e.error !== 'aborted') sheet.setMessage(voiceErrorMessage(e.error));
-    };
-    rec.onend = () => {
-      if (recognition === rec) recognition = null;
-      mic.setAttribute('aria-pressed', 'false');
-      mic.classList.remove('listening');
-      if (!failed) sheet.setMessage('');
-      input.focus();
-    };
-    recognition = rec;
-    try {
-      rec.start();
-    } catch (err) {
-      recognition = null;
-      sheet.setMessage(voiceErrorMessage('')); // déjà en cours ou refusé
-    }
-  };
-  mic.addEventListener('click', () => {
-    if (recognition) { recognition.stop(); return; }
-    if (!getSettings().voiceConsent) { consent.hidden = false; consent.querySelector('[data-voice-yes]').focus(); return; }
-    startListening();
-  });
-  consent.querySelector('[data-voice-yes]').addEventListener('click', () => {
-    saveSettings({ ...getSettings(), voiceConsent: true });
-    consent.hidden = true;
-    startListening();
-  });
-  consent.querySelector('[data-voice-no]').addEventListener('click', () => {
-    consent.hidden = true;
-    input.focus();
   });
 }
 
@@ -438,7 +351,7 @@ async function promptInstall() {
 }
 
 // Numéro de version affiché dans les Réglages. À garder identique au suffixe de CACHE_NAME dans sw.js (un test le vérifie).
-const APP_VERSION = '7';
+const APP_VERSION = '8';
 
 let swRegistration = null;
 let lastUpdateCheck = Date.now();

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'gtd-v7';
+const CACHE_NAME = 'gtd-v8';
 const ASSETS = [
   'index.html',
   'inbox.html',
