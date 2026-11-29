@@ -136,3 +136,13 @@ ul.list > li .check + .body { padding-top: 2px; }
 /* Notification : largeur à la mesure du texte, sans jamais dépasser l'écran (sinon un message long s'écrase). */
 .toast { width: max-content; max-width: calc(100vw - 32px); border-radius: 18px; }
 .toast-undo { white-space: nowrap; flex: none; }
+
+ul.list > li.upcoming { opacity: .75; }
+ul.list > li.upcoming .check { background: var(--bg); }
+/* Un badge ne se coupe jamais : dans un bouton qui passe à la ligne, c'est le texte qui s'adapte. */
+.badge { white-space: nowrap; }
+.btn .badge, button .badge { flex: none; }
+.btn { text-align: center; }
+
+/* Bannière de mise à jour, au-dessus de la barre du bas */
+#update-banner { position: fixed; left: 16px; right: 16px; bottom: calc(var(--nav-h) + 12px + env(safe-area-inset-bottom)); max-width: 688px; margin: 0 auto; z-index: 30; display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; padding: 10px 12px; border-radius: var(--radius); background: var(--card); border: 1px solid var(--accent); box-shadow: 0 4px 14px rgba(0, 0, 0, .2); font-size: .95rem; }

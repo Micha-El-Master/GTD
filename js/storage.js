@@ -260,7 +260,22 @@ function completeAction(id, answer) {
   items[idx] = done;
   if (next) items.push(next);
   if (!saveItems(items)) throw new Error('Impossible d’enregistrer');
-  return { done, next };
+  // Dans un projet « dans l'ordre », terminer une action débloque la suivante : on la signale.
+  const owner = item.projectId ? getProjects().find((p) => p.id === item.projectId) : null;
+  const unlocked = owner && owner.sequential && owner.status === 'active' ? sequenceInfo(owner, items, today).first : null;
+  return { done, next, unlocked: unlocked && unlocked.status === 'next' ? unlocked : null };
+}
+
+// Monte (delta -1) ou descend (+1) une action d'un projet « dans l'ordre ». L'ordre complet est alors enregistré.
+function moveInProject(projectId, itemId, delta) {
+  const project = getProjects().find((p) => p.id === projectId);
+  if (!project) throw new Error('Projet introuvable');
+  const ids = projectSequenceItems(project, getItems()).map((i) => i.id);
+  if (!ids.includes(itemId)) throw new Error('Action introuvable dans ce projet');
+  const next = reorderIds(ids, itemId, delta);
+  if (next.every((id, i) => id === ids[i])) return ids;
+  updateProject(projectId, { order: next });
+  return next;
 }
 
 // Remet une action terminée dans les actions suivantes.
@@ -312,7 +327,7 @@ function updateProject(id, patch) {
 }
 
 // Ajoute directement une action suivante (hors boîte de réception), éventuellement rattachée à un projet.
-function addNextAction(title, { projectId = null, context = null, timeMin = null, energy = null, dueDate = null } = {}) {
+function addNextAction(title, { projectId = null, context = null, timeMin = null, energy = null, dueDate = null, startDate = null } = {}) {
   const t = cleanText(title);
   if (!t) throw new Error('Un titre est requis');
   if (projectId && !getProjects().some((p) => p.id === projectId && p.status !== 'done')) throw new Error('Projet introuvable');
@@ -324,6 +339,7 @@ function addNextAction(title, { projectId = null, context = null, timeMin = null
     timeMin: cleanMinutes(timeMin),
     energy: cleanEnergy(energy),
     dueDate: cleanDate(dueDate),
+    startDate: cleanStartDate(startDate, cleanDate(dueDate)),
   };
   const items = getItems();
   items.push(item);
@@ -461,6 +477,8 @@ function validateImportData(data) {
     if (!PROJECT_STATUSES.includes(p.status)) throw new Error('Statut de projet invalide');
     if (!optionalString(p.outcome, 1000)) throw new Error('Résultat attendu invalide');
     if (p.flow !== undefined && p.flow !== null) cleanFlow(p.flow);
+    if (p.sequential !== undefined && typeof p.sequential !== 'boolean') throw new Error('Choix « dans l’ordre » invalide');
+    if (p.order !== undefined && (!Array.isArray(p.order) || p.order.length > 500 || p.order.some((id) => typeof id !== 'string' || id.length > 80))) throw new Error('Ordre des actions invalide');
   }
   for (const t of d.templates) {
     if (!isPlainObject(t)) throw new Error('Modèle invalide');
@@ -486,7 +504,8 @@ function validateImportData(data) {
     if (typeof i.title !== 'string' || !i.title.trim() || i.title.length > MAX_TITLE) throw new Error('Titre invalide');
     if (!ITEM_STATUSES.includes(i.status)) throw new Error('Statut invalide');
     if (!optionalString(i.notes, 5000) || !optionalString(i.context, 40) || !optionalString(i.waitingFor, 80)) throw new Error('Texte invalide');
-    if (!optionalIsoDate(i.dueDate) || !optionalIsoDate(i.reviewAt) || !optionalIsoDate(i.waitingSince) || !optionalIsoDate(i.doneAt)) throw new Error('Date invalide');
+    if (!optionalIsoDate(i.dueDate) || !optionalIsoDate(i.reviewAt) || !optionalIsoDate(i.waitingSince) || !optionalIsoDate(i.doneAt) || !optionalIsoDate(i.startDate)) throw new Error('Date invalide');
+    if (i.startDate && i.dueDate && i.startDate > i.dueDate) throw new Error('La date de début doit être avant l’échéance');
     if (i.timeMin !== null && i.timeMin !== undefined && (!Number.isInteger(i.timeMin) || i.timeMin < 1 || i.timeMin > 1440)) throw new Error('Durée invalide');
     if (i.energy !== null && i.energy !== undefined && !ENERGY_LEVELS.includes(i.energy)) throw new Error('Énergie invalide');
     if (i.projectId && !projectIds.has(i.projectId)) throw new Error('Projet introuvable');

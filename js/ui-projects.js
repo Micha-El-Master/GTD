@@ -21,6 +21,29 @@ function flowBlock(project, today) {
 
 let doneOpen = false; // la section « terminés » reste ouverte pendant qu'on y travaille
 
+// Une ligne d'action dans la carte d'un projet. Dans un projet « dans l'ordre » : numéro, « à suivre » et boutons ↑ ↓.
+function projectRow(i, n, total, p, today) {
+  const sequential = !!p.sequential;
+  const upcoming = sequential && n > 0;
+  const lead = i.status === 'next'
+    ? `<button type="button" class="check" data-complete aria-label="Terminer : ${esc(i.title)}">${sequential ? n + 1 : '○'}</button>`
+    : Number.isInteger(i.flowStep)
+      ? `<button type="button" class="small primary" data-complete aria-label="Reçu : ${esc(i.title)}">Reçu</button>`
+      : '<span class="check" aria-hidden="true" style="display:flex;align-items:center;justify-content:center">⏳</span>';
+  const detail = i.status === 'waiting' ? `en attente de ${esc(i.waitingFor)}` : actionMeta(i, today);
+  const moves = sequential && total > 1
+    ? `<button type="button" class="small" data-move-up aria-label="Monter : ${esc(i.title)}" ${n === 0 ? 'disabled' : ''}>↑</button><button type="button" class="small" data-move-down aria-label="Descendre : ${esc(i.title)}" ${n === total - 1 ? 'disabled' : ''}>↓</button>`
+    : '';
+  return `<li data-id="${esc(i.id)}" ${upcoming ? 'class="upcoming"' : ''}>${lead}<div class="body"><div class="title">${esc(i.title)}${upcoming ? ' <span class="badge">à suivre</span>' : ''}</div><div class="muted small">${detail}</div>${notesHtml(i)}</div><div class="row-actions">${moves}<button type="button" class="small" data-edit-item aria-label="Modifier : ${esc(i.title)}" title="Modifier">✎</button></div></li>`;
+}
+
+// État d'un projet « dans l'ordre » : ce qui bloque la suite.
+function sequenceNote(info) {
+  if (info.blockedByWaiting) return '<p class="muted small" style="margin:4px 0">⏳ En attente : la suite est bloquée tant que ce n’est pas reçu.</p>';
+  if (info.blockedByDate) return `<p class="muted small" style="margin:4px 0">📅 La prochaine action est différée jusqu’au ${esc(formatDateFr(info.first.startDate, false))}.</p>`;
+  return '';
+}
+
 function renderProjects() {
   const today = todayISO();
   const data = loadData();
@@ -33,16 +56,20 @@ function renderProjects() {
   const pick = (label, name, list) => (list.length ? `<label for="np-${name}">${label}</label><select id="np-${name}" name="${name}"><option value="">—</option>${list.map((h) => `<option value="${esc(h.id)}">${esc(h.title)}</option>`).join('')}</select>` : '');
 
   const card = ({ project: p, nextCount, waitingCount, stalled }) => {
-    const mine = items.filter((i) => i.projectId === p.id && (i.status === 'next' || i.status === 'waiting')).sort(compareActions);
+    const info = p.sequential ? sequenceInfo(p, items, today) : null;
+    const mine = p.sequential ? projectSequenceItems(p, items) : items.filter((i) => i.projectId === p.id && (i.status === 'next' || i.status === 'waiting')).sort(compareActions);
     const tags = [horizonTitle(horizons, p.areaId) && `🧭 ${esc(horizonTitle(horizons, p.areaId))}`, horizonTitle(horizons, p.goalId) && `🎯 ${esc(horizonTitle(horizons, p.goalId))}`].filter(Boolean).join(' · ');
     return `<div class="card ${stalled ? 'warn' : ''}" data-project="${esc(p.id)}">
       <div class="row between"><strong>${esc(p.title)}</strong><button type="button" class="small" data-edit-project aria-label="Modifier le projet ${esc(p.title)}" title="Modifier">✎</button></div>
-      <div class="row between" style="margin-top:4px">${stalled ? '<span class="badge warn">Bloqué : aucune prochaine action</span>' : `<span class="badge">${nextCount} action${nextCount > 1 ? 's' : ''}${waitingCount ? ` · ${waitingCount} en attente` : ''}</span>`}</div>
+      <div class="row between" style="margin-top:4px">${stalled ? '<span class="badge warn">Bloqué : aucune prochaine action</span>' : info
+        ? `<span class="badge">Dans l’ordre · ${info.available ? '1 disponible' : 'aucune disponible'}${info.upcoming.length ? ` · ${info.upcoming.length} à suivre` : ''}</span>`
+        : `<span class="badge">${nextCount} action${nextCount > 1 ? 's' : ''}${waitingCount ? ` · ${waitingCount} en attente` : ''}</span>`}</div>
+      ${info ? sequenceNote(info) : ''}
       ${p.outcome ? `<p class="muted small" style="margin:4px 0">Résultat voulu : ${esc(p.outcome)}</p>` : ''}
       ${tags ? `<p class="muted small" style="margin:4px 0">${tags}</p>` : ''}
       ${flowBlock(p, today)}
       ${stalled && p.flow ? '<button type="button" class="small primary" data-resume-flow>Reprendre le cycle à l’étape en cours</button>' : ''}
-      ${mine.length ? `<ul class="list">${mine.map((i) => `<li data-id="${esc(i.id)}">${i.status === 'next' ? `<button type="button" class="check" data-complete aria-label="Terminer : ${esc(i.title)}">○</button>` : (Number.isInteger(i.flowStep) ? `<button type="button" class="small primary" data-complete aria-label="Reçu : ${esc(i.title)}">Reçu</button>` : '<span class="check" aria-hidden="true" style="display:flex;align-items:center;justify-content:center">⏳</span>')}<div class="body"><div class="title">${esc(i.title)}</div><div class="muted small">${i.status === 'waiting' ? `en attente de ${esc(i.waitingFor)}` : actionMeta(i, today)}</div>${notesHtml(i)}</div><div class="row-actions"><button type="button" class="small" data-edit-item aria-label="Modifier : ${esc(i.title)}" title="Modifier">✎</button></div></li>`).join('')}</ul>` : ''}
+      ${mine.length ? `<ul class="list">${mine.map((i, n) => projectRow(i, n, mine.length, p, today)).join('')}</ul>` : ''}
       <form data-add-action class="row" style="margin-top:8px" novalidate>
         <label class="visually-hidden" for="a-${esc(p.id)}">Nouvelle action pour ${esc(p.title)}</label>
         <input id="a-${esc(p.id)}" name="title" type="text" maxlength="${MAX_TITLE}" placeholder="Prochaine action (verbe + objet)" autocomplete="off" style="flex:1;min-width:140px">
@@ -65,6 +92,7 @@ function renderProjects() {
         <label for="np-title">Nom du projet</label><input id="np-title" name="title" type="text" maxlength="${MAX_TITLE}" autocomplete="off">
         <label for="np-outcome">Résultat voulu</label><textarea id="np-outcome" name="outcome" maxlength="1000"></textarea>
         <label for="np-first">Première action</label><input id="np-first" name="first" type="text" maxlength="${MAX_TITLE}" autocomplete="off">
+        <label class="inline-check"><input type="checkbox" name="sequential"> Dans l’ordre : une seule action disponible à la fois</label>
         ${pick('Domaine de responsabilité', 'areaId', areas)}${pick('Objectif lié', 'goalId', goals)}
         <p class="small muted" id="np-error" role="alert"></p>
         <button type="submit" class="primary block">Créer le projet</button>
@@ -132,7 +160,7 @@ document.addEventListener('submit', (e) => {
       const err = document.getElementById('np-error');
       if (!String(f.title).trim()) { err.textContent = 'Donnez un nom au projet.'; return; }
       if (!String(f.first).trim()) { err.textContent = 'Un projet actif a besoin d’une première action.'; return; }
-      const project = addProject(f.title, { outcome: f.outcome, areaId: f.areaId || null, goalId: f.goalId || null });
+      const project = addProject(f.title, { outcome: f.outcome, areaId: f.areaId || null, goalId: f.goalId || null, sequential: f.sequential === 'on' });
       try {
         addNextAction(f.first, { projectId: project.id });
       } catch (inner) {
@@ -150,7 +178,12 @@ document.addEventListener('submit', (e) => {
 document.addEventListener('click', (e) => {
   const holder = e.target.closest('[data-project]');
   try {
-    if (holder && e.target.closest('[data-delete-project]')) {
+    const move = e.target.closest('[data-move-up], [data-move-down]');
+    if (holder && move) {
+      const row = move.closest('li[data-id]');
+      moveInProject(holder.dataset.project, row.dataset.id, move.matches('[data-move-up]') ? -1 : 1);
+      notifyChanged();
+    } else if (holder && e.target.closest('[data-delete-project]')) {
       openDeleteProject(holder.dataset.project);
     } else if (holder && e.target.closest('[data-reopen-project]')) {
       runWithUndo('Projet rouvert', () => reopenProject(holder.dataset.project));

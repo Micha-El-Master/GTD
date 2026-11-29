@@ -76,7 +76,8 @@ function renderSettings() {
     <section class="card"><h2 style="margin-top:0">Zone sensible</h2>
       <button type="button" class="block danger" data-erase>Effacer toutes mes données</button>
     </section>
-    <p class="muted small">GTD · données locales uniquement, aucun compte, aucun serveur.</p>`;
+    <p class="muted small">GTD · version ${esc(APP_VERSION)} · données locales uniquement, aucun compte, aucun serveur.</p>
+    <p><button type="button" class="small" data-check-update>Chercher une mise à jour</button> <span class="muted small" id="update-status" role="status"></span></p>`;
   document.getElementById('theme').value = settings.theme;
   document.getElementById('install-card').hidden = isStandalone() || !installPromptEvent;
 }
@@ -213,6 +214,13 @@ document.addEventListener('click', async (e) => {
     } else if (t.closest('[data-cancel-sync]')) {
       pendingSync = null;
       syncSay('');
+    } else if (t.closest('[data-check-update]')) {
+      const status = document.getElementById('update-status');
+      status.textContent = 'Recherche…';
+      const ok = await checkForUpdate(true);
+      // Une version trouvée est en cours d'installation : la bannière « Recharger » apparaît d'elle-même à la fin.
+      const found = swRegistration && (swRegistration.installing || swRegistration.waiting);
+      status.textContent = !ok ? 'Recherche impossible pour l’instant (hors-ligne ?).' : found ? 'Nouvelle version trouvée, téléchargement…' : 'Vous avez la dernière version.';
     } else if (t.closest('[data-make-code]')) {
       const code = await buildTransferCode();
       const box = document.getElementById('transfer-code');

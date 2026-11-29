@@ -32,6 +32,7 @@ function openEditItem(id) {
     parts.push(`<label for="e-dueDate">Échéance</label><input id="e-dueDate" name="dueDate" type="date" value="${esc(item.dueDate || '')}">`);
   }
   if (item.status === 'next') {
+    parts.push(`<label for="e-startDate">Pas avant le <span class="muted small">(cachée jusque-là)</span></label><input id="e-startDate" name="startDate" type="date" value="${esc(item.startDate || '')}">`);
     parts.push(`<div class="row" style="align-items:flex-end">
         <div style="flex:2;min-width:140px"><label for="e-repeatUnit">Répéter</label><select id="e-repeatUnit" name="repeatUnit">
           <option value="">Jamais</option>
@@ -61,6 +62,7 @@ function openEditItem(id) {
         patch.timeMin = v.timeMin || null;
         patch.energy = v.energy || null;
         patch.repeat = v.repeatUnit ? { unit: v.repeatUnit, every: Number(v.repeatEvery || 1) } : null;
+        patch.startDate = v.startDate || null;
       }
       if (canDate) patch.dueDate = v.dueDate || null;
       if (item.status === 'someday') patch.reviewAt = v.reviewAt || null;
@@ -94,9 +96,11 @@ function openEditProject(id) {
     title: 'Modifier le projet',
     html: `<label for="e-title">Nom du projet</label><input id="e-title" name="title" type="text" maxlength="${MAX_TITLE}" value="${esc(project.title)}" data-autofocus>
       <label for="e-outcome">Résultat voulu</label><textarea id="e-outcome" name="outcome" maxlength="1000">${esc(project.outcome || '')}</textarea>
-      ${pick('Domaine de responsabilité', 'areaId', areas, project.areaId)}${pick('Objectif lié', 'goalId', goals, project.goalId)}`,
+      ${pick('Domaine de responsabilité', 'areaId', areas, project.areaId)}${pick('Objectif lié', 'goalId', goals, project.goalId)}
+      <label class="inline-check"><input type="checkbox" name="sequential" ${project.sequential ? 'checked' : ''}> Dans l’ordre : une seule action disponible à la fois</label>
+      <p class="muted small">Sinon, toutes les actions du projet sont disponibles en parallèle.</p>`,
     onSubmit: (v) => {
-      const patch = { title: v.title, outcome: v.outcome };
+      const patch = { title: v.title, outcome: v.outcome, sequential: v.sequential === 'on' };
       if ('areaId' in v) patch.areaId = v.areaId || null;
       if ('goalId' in v) patch.goalId = v.goalId || null;
       runWithUndo('Projet modifié ✓', () => applyProjectEdit(id, patch));
