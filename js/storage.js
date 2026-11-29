@@ -146,6 +146,7 @@ function getSettings() {
     theme: 'auto',
     contexts: DEFAULT_CONTEXTS,
     horizonReviews: {},
+    voiceConsent: false, // l'utilisateur a accepté d'utiliser la dictée vocale du navigateur (qui peut envoyer l'audio en ligne)
     templatesSeeded: false, // les modèles fournis ont déjà été copiés (ne pas les remettre après suppression)
     librarySeen: null, // clés des modèles de la bibliothèque déjà vus ; null = jamais initialisé
     reviewDay: 5, // jour de la revue hebdomadaire (0 = dimanche … 6 = samedi) : vendredi
@@ -158,6 +159,7 @@ function getSettings() {
   if (!Array.isArray(merged.contexts)) merged.contexts = DEFAULT_CONTEXTS;
   if (!isPlainObject(merged.horizonReviews)) merged.horizonReviews = {};
   if (merged.librarySeen !== null && !Array.isArray(merged.librarySeen)) merged.librarySeen = null;
+  if (typeof merged.voiceConsent !== 'boolean') merged.voiceConsent = false;
   if (!Number.isInteger(merged.reviewDay) || merged.reviewDay < 0 || merged.reviewDay > 6) merged.reviewDay = 5;
   if (typeof merged.reviewTime !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(merged.reviewTime)) merged.reviewTime = '16:00';
   return merged;
@@ -169,7 +171,7 @@ function saveSettings(settings) {
 
 // Données complètes pour les fonctions pures de gtd.js.
 function loadData() {
-  return { items: getItems(), projects: getProjects(), horizons: getHorizons(), settings: getSettings(), reviews: getReviews() };
+  return { items: getItems(), projects: getProjects(), horizons: getHorizons(), templates: getTemplates(), settings: getSettings(), reviews: getReviews() };
 }
 
 // --- Actions sur les données ----------------------------------------------------------------------
@@ -183,6 +185,18 @@ function captureItem(title, notes = '') {
   const items = getItems();
   items.push(item);
   return saveItems(items) ? item : null;
+}
+
+// Capture plusieurs éléments d'un coup, en une seule écriture : tous ou aucun. Retourne la liste créée, ou null si l'écriture échoue.
+// Les dates de création avancent d'une milliseconde chacune pour garder l'ordre de saisie (la boîte se traite du plus ancien au plus récent).
+function captureItems(titles) {
+  const list = (Array.isArray(titles) ? titles : [])
+    .map((t) => (typeof t === 'string' ? t.trim().replace(/\s+/g, ' ').slice(0, MAX_TITLE) : ''))
+    .filter(Boolean);
+  if (!list.length) return [];
+  const base = Date.now();
+  const created = list.map((title, n) => createItem(title, new Date(base + n)));
+  return saveItems([...getItems(), ...created]) ? created : null;
 }
 
 function updateItem(id, patch) {
@@ -523,6 +537,7 @@ function validateImportData(data) {
   if (d.settings !== undefined) {
     if (!isPlainObject(d.settings)) throw new Error('Réglages invalides');
     const st = d.settings;
+    if (st.voiceConsent !== undefined && typeof st.voiceConsent !== 'boolean') throw new Error('Choix de dictée invalide');
     if (st.reviewDay !== undefined && (!Number.isInteger(st.reviewDay) || st.reviewDay < 0 || st.reviewDay > 6)) throw new Error('Jour de revue invalide');
     if (st.reviewTime !== undefined && !/^([01]\d|2[0-3]):[0-5]\d$/.test(st.reviewTime)) throw new Error('Heure de revue invalide');
     const seen = st.librarySeen;
@@ -1057,4 +1072,21 @@ async function readSharedTemplate(input) {
 function templateFileName(name) {
   const slug = String(name).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
   return `${slug || 'modele'}.gtd-modele.json`;
+}
+
+// Termine un projet : ses actions en cours sont terminées avec lui (sans recréer les occurrences d'une action répétée),
+// et le cycle d'un projet à modèle est marqué fini. Retour arrière si l'écriture échoue.
+function finishProject(id) {
+  const projects = getProjects();
+  const project = projects.find((p) => p.id === id);
+  if (!project) throw new Error('Projet introuvable');
+  const today = todayISO();
+  const items = getItems();
+  const finished = items.map((i) => (i.projectId === id && (i.status === 'next' || i.status === 'waiting') ? { ...i, status: 'done', doneAt: today, repeat: null } : i));
+  if (!saveItems(finished)) throw new Error('Impossible d’enregistrer');
+  const next = projects.map((p) => (p.id === id ? { ...p, status: 'done', doneAt: today, ...(p.flow ? { flow: { ...p.flow, finished: true } } : {}) } : p));
+  if (!saveProjects(next)) {
+    saveItems(items);
+    throw new Error('Impossible d’enregistrer');
+  }
 }

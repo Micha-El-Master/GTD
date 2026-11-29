@@ -5,6 +5,7 @@ function manualChecked() {
 }
 
 function renderReview() {
+  if (isGuidedPage()) return; // l'assistant (ui-guided.js) prend la place de la liste de contrôle
   const today = todayISO();
   const data = loadData();
   const review = buildReview(data, today);
@@ -22,7 +23,15 @@ function renderReview() {
   }).join('');
 
   const pending = review.steps.filter((x) => (x.manual ? !collected : !x.ok)).length;
+  const saved = loadGuided();
+  const inProgress = saved && !saved.saved && saved.stage !== 'intro';
+  const guidedCta = `<div class="card"><strong>Revue guidée</strong>
+      <p class="muted small" style="margin:4px 0 8px">Un assistant vous fait passer chaque étape, une carte à la fois, avec les décisions à portée de main.</p>
+      ${inProgress
+        ? '<div class="row"><a class="btn primary" href="review.html?guided=1">▶ Reprendre la revue guidée</a><a class="btn" href="review.html?guided=1&fresh=1">Recommencer</a></div>'
+        : '<a class="btn primary" href="review.html?guided=1&fresh=1">▶ Commencer la revue guidée</a>'}</div>`;
   document.getElementById('main').innerHTML = `
+    ${guidedCta}
     <div class="card"><div class="row between"><span>${s.lastReview ? `Dernière revue : ${esc(formatDateFr(s.lastReview))}` : 'Aucune revue pour l’instant'}</span><span class="badge">${s.reviewStreak} semaine${s.reviewStreak > 1 ? 's' : ''} d’affilée</span></div>
       ${s.reviewDue ? '<p class="small" style="margin:6px 0 0"><strong>Elle est à faire.</strong></p>' : '<p class="small muted" style="margin:6px 0 0">À jour pour cette semaine.</p>'}</div>
     <ol class="steps">${steps}</ol>

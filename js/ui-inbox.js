@@ -5,7 +5,7 @@ let step = 'actionable';
 let message = '';
 
 function currentItem() {
-  const inbox = getItems().filter((i) => i.status === 'inbox').sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+  const inbox = getItems().filter((i) => i.status === 'inbox').sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0));
   return inbox.find((i) => !skipped.has(i.id)) || null;
 }
 
@@ -85,17 +85,23 @@ function stepBody(item) {
   }
 }
 
+// Ouverte depuis la revue guidée (?review=1) : un lien ramène à l'étape en cours.
+const BACK_TO_REVIEW = new URLSearchParams(location.search).get('review') === '1'
+  ? '<p><a class="btn primary" href="review.html?guided=1">← Retour à la revue</a></p>'
+  : '';
+
 function renderInbox() {
   const main = document.getElementById('main');
   const item = currentItem();
   const total = getItems().filter((i) => i.status === 'inbox').length;
   if (!item) {
     main.innerHTML = total === 0
-      ? `<div class="empty"><p class="item-big">Boîte vide 🎉</p><p>Tout est clarifié. Capturez ce qui vous passe par la tête avec le bouton +.</p><a class="btn primary" href="actions.html">Voir les actions</a></div>`
+      ? `${BACK_TO_REVIEW}<div class="empty"><p class="item-big">Boîte vide 🎉</p><p>Tout est clarifié. Capturez ce qui vous passe par la tête avec le bouton +.</p><a class="btn primary" href="actions.html">Voir les actions</a></div>`
       : `<div class="empty"><p class="item-big">Il reste ${total} élément${total > 1 ? 's' : ''} que vous avez passé${total > 1 ? 's' : ''}.</p><button type="button" data-unskip class="primary">Les reprendre</button></div>`;
     return;
   }
   main.innerHTML = `
+    ${BACK_TO_REVIEW}
     <p class="muted small">${total} à clarifier${skipped.size ? ` · ${skipped.size} passé${skipped.size > 1 ? 's' : ''}` : ''}</p>
     <div class="card">
       <label for="item-title" class="small muted" style="margin-top:0">Élément (modifiable)</label>

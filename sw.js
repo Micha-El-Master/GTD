@@ -1,4 +1,4 @@
-const CACHE_NAME = 'gtd-v6';
+const CACHE_NAME = 'gtd-v7';
 const ASSETS = [
   'index.html',
   'inbox.html',
@@ -8,6 +8,7 @@ const ASSETS = [
   'horizons.html',
   'review.html',
   'settings.html',
+  'search.html',
   'templates.html',
   'css/style.css',
   'js/storage.js',
@@ -21,7 +22,9 @@ const ASSETS = [
   'js/ui-lists.js',
   'js/ui-horizons.js',
   'js/ui-review.js',
+  'js/ui-guided.js',
   'js/ui-settings.js',
+  'js/ui-search.js',
   'js/ui-templates.js',
   'manifest.json',
   'icons/icon.svg',
