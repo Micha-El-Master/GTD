@@ -33,18 +33,6 @@ test('splitCaptureLines : chaque ligne est limitée à la taille d’un titre', 
   assert.equal(lines[1], 'courte');
 });
 
-test('appendTranscript : nouvelle ligne, majuscule initiale, phrases vides ignorées', () => {
-  const app = createApp();
-  const a = (cur, t) => app.run(`appendTranscript(${J(cur)}, ${J(t)})`);
-  assert.equal(a('', 'acheter du pain'), 'Acheter du pain');
-  assert.equal(a('Acheter du pain', '  appeler   Paul '), 'Acheter du pain\nAppeler Paul');
-  assert.equal(a('Déjà là\n', 'suite'), 'Déjà là\nSuite', 'pas de ligne vide en trop');
-  assert.equal(a('Texte', '   '), 'Texte');
-  assert.equal(a('Texte', null), 'Texte');
-  assert.equal(a('', ''), '');
-  assert.equal(a('', 'élan'), 'Élan');
-});
-
 test('captureItems : tous les éléments en une écriture, dans l’ordre de saisie', () => {
   const app = createApp();
   const created = app.run(`captureItems(['Un', 'Deux', 'Trois'])`);
@@ -77,20 +65,24 @@ test('captureItems : une écriture qui échoue ne crée rien (tout ou rien)', ()
   assert.equal(app.store.gtd_items, before);
 });
 
-test('dictée : consentement refusé par défaut, validé et conservé à l’import', () => {
+test('dictée supprimée : l’ancien réglage est oublié, les anciennes sauvegardes restent valides', () => {
   const app = createApp();
-  assert.equal(app.run('getSettings().voiceConsent'), false);
-  app.set('gtd_settings', { voiceConsent: 'oui' });
-  assert.equal(app.run('getSettings().voiceConsent'), false, 'valeur invalide : retombe sur « non »');
-  app.set('gtd_settings', { voiceConsent: true });
-  const good = app.run('collectExportData()');
-  const other = createApp();
-  other.run(`importData(${J(J(good))})`);
-  assert.equal(other.run('getSettings().voiceConsent'), true);
-  const bad = JSON.parse(J(good));
-  bad.settings.voiceConsent = 'peut-être';
-  assert.throws(() => createApp().run(`importData(${J(J(bad))})`), /Choix de dictée invalide/);
-  const old = JSON.parse(J(good));
-  delete old.settings.voiceConsent;
+  // Un navigateur qui avait enregistré l'accord de dictée : la clé disparaît des réglages lus et exportés.
+  app.set('gtd_settings', { voiceConsent: true, theme: 'dark' });
+  const settings = app.run('getSettings()');
+  assert.equal('voiceConsent' in settings, false);
+  assert.equal(settings.theme, 'dark', 'les autres réglages sont conservés');
+  assert.equal('voiceConsent' in app.run('collectExportData().settings'), false);
+  // Une sauvegarde faite avec la version qui avait la dictée s'importe toujours, quelle que soit la valeur de cette clé.
+  const old = { app: 'GTD', schemaVersion: 1, items: [], projects: [], horizons: [], reviews: [], settings: { voiceConsent: true } };
   assert.doesNotThrow(() => createApp().run(`importData(${J(J(old))})`));
+  const odd = { ...old, settings: { voiceConsent: 'peut-être' } };
+  const other = createApp();
+  assert.doesNotThrow(() => other.run(`importData(${J(J(odd))})`));
+  assert.equal('voiceConsent' in other.run('getSettings()'), false);
+});
+
+test('la fonction de dictée n’existe plus dans l’application', () => {
+  const app = createApp();
+  assert.equal(app.run(`typeof appendTranscript`), 'undefined');
 });

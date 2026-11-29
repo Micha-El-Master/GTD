@@ -15,32 +15,6 @@ async function fresh(page, url = '/index.html') {
   await page.goto(url);
 }
 
-// Faux moteur de reconnaissance vocale : il « entend » window.__speech.say, ou échoue avec window.__speech.error.
-// hold = true : il écoute sans jamais finir (pour tester l'arrêt).
-const FAKE_SPEECH = () => {
-  window.__speech = { say: 'acheter du pain', error: null, hold: false, started: 0, stopped: 0, aborted: 0, lang: null };
-  class FakeRecognition {
-    start() {
-      window.__speech.started++;
-      window.__speech.lang = this.lang;
-      setTimeout(() => {
-        if (this.onstart) this.onstart();
-        if (window.__speech.hold) return;
-        if (window.__speech.error) {
-          if (this.onerror) this.onerror({ error: window.__speech.error });
-        } else if (this.onresult) {
-          this.onresult({ results: [Object.assign([{ transcript: window.__speech.say }], { isFinal: true })] });
-        }
-        if (this.onend) this.onend();
-      }, 20);
-    }
-    stop() { window.__speech.stopped++; if (this.onend) this.onend(); }
-    abort() { window.__speech.aborted++; if (this.onend) this.onend(); }
-  }
-  window.SpeechRecognition = FakeRecognition;
-  window.webkitSpeechRecognition = FakeRecognition;
-};
-
 const open = async (page) => { await page.locator('.capture').click(); return page.getByLabel('Ce qui vous occupe l’esprit'); };
 const titles = (page) => page.evaluate(() => getItems().map((i) => i.title));
 
@@ -149,125 +123,41 @@ test('la zone grandit avec le texte, sans dépasser sa hauteur maximale', async 
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
 });
 
-// --- Dictée vocale ---------------------------------------------------------------------------------------
+// --- La dictée vocale a été retirée -----------------------------------------------------------------------
 
-test('sans moteur vocal dans le navigateur : pas de micro', async ({ page }) => {
-  await page.addInitScript(() => { delete window.SpeechRecognition; delete window.webkitSpeechRecognition; });
+// Un navigateur qui sait dicter ne doit plus voir de micro ni de réglage.
+const BROWSER_WITH_SPEECH = () => {
+  class FakeRecognition { start() { window.__speechStarted = true; } stop() {} abort() {} }
+  window.SpeechRecognition = FakeRecognition;
+  window.webkitSpeechRecognition = FakeRecognition;
+};
+
+test('même dans un navigateur qui sait dicter : pas de micro dans la capture', async ({ page }) => {
+  await page.addInitScript(BROWSER_WITH_SPEECH);
   await fresh(page);
   await open(page);
   await expect(page.getByRole('button', { name: 'Dicter' })).toHaveCount(0);
-  await page.keyboard.press('Escape');
-  await page.goto('/settings.html');
-  await expect(page.locator('#dictee')).toContainText('pas disponible dans ce navigateur');
-  await expect(page.locator('#dictee input')).toHaveCount(0);
+  await expect(page.locator('.mic, [data-mic], #voice-consent')).toHaveCount(0);
+  expect(await page.evaluate(() => window.__speechStarted)).toBeUndefined();
 });
 
-test('première dictée : le consentement explique que la voix peut partir en ligne, rien ne démarre avant', async ({ page }) => {
-  await page.addInitScript(FAKE_SPEECH);
-  await fresh(page);
-  await open(page);
-  await page.getByRole('button', { name: 'Dicter' }).click();
-  const consent = page.locator('#voice-consent');
-  await expect(consent).toBeVisible();
-  await expect(consent).toContainText('votre voix est envoyée à un serveur en ligne');
-  await expect(consent).toContainText('Réglages');
-  expect(await page.evaluate(() => window.__speech.started)).toBe(0);
-  await consent.getByRole('button', { name: 'Non merci' }).click();
-  await expect(consent).toBeHidden();
-  expect(await page.evaluate(() => [window.__speech.started, getSettings().voiceConsent])).toEqual([0, false]);
-  // Elle redemande à chaque fois tant qu'on n'a pas accepté.
-  await page.getByRole('button', { name: 'Dicter' }).click();
-  await expect(consent).toBeVisible();
-});
-
-test('accepter : la phrase dictée arrive dans la zone avec une majuscule, en français', async ({ page }) => {
-  await page.addInitScript(FAKE_SPEECH);
-  await fresh(page);
-  const box = await open(page);
-  await page.getByRole('button', { name: 'Dicter' }).click();
-  await page.locator('#voice-consent').getByRole('button', { name: 'Activer la dictée' }).click();
-  await expect(box).toHaveValue('Acheter du pain');
-  expect(await page.evaluate(() => [window.__speech.started, window.__speech.lang, getSettings().voiceConsent])).toEqual([1, 'fr-FR', true]);
-  await expect(page.locator('#voice-consent')).toBeHidden();
-
-  // Deuxième dictée : plus de consentement, la phrase s'ajoute sur une nouvelle ligne.
-  await page.evaluate(() => { window.__speech.say = 'appeler paul'; });
-  await page.getByRole('button', { name: 'Dicter' }).click();
-  await expect(box).toHaveValue('Acheter du pain\nAppeler paul');
-  await expect(page.locator('#voice-consent')).toBeHidden();
-  await expect(page.locator('#capture-hint')).toHaveText('2 éléments seront créés.');
-  await box.press('Enter');
-  expect(await titles(page)).toEqual(['Acheter du pain', 'Appeler paul']);
-});
-
-test('pendant l’écoute le micro l’indique ; le toucher de nouveau arrête', async ({ page }) => {
-  await page.addInitScript(FAKE_SPEECH);
-  await fresh(page);
-  await page.evaluate(() => saveSettings({ ...getSettings(), voiceConsent: true }));
-  await open(page);
-  await page.evaluate(() => { window.__speech.hold = true; });
-  const mic = page.getByRole('button', { name: 'Dicter' });
-  await mic.click();
-  await expect(mic).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.locator('#sheet-msg')).toContainText('Je vous écoute');
-  await mic.click();
-  await expect(mic).toHaveAttribute('aria-pressed', 'false');
-  expect(await page.evaluate(() => window.__speech.stopped)).toBe(1);
-});
-
-test('fermer la capture arrête l’écoute', async ({ page }) => {
-  await page.addInitScript(FAKE_SPEECH);
-  await fresh(page);
-  await page.evaluate(() => saveSettings({ ...getSettings(), voiceConsent: true }));
-  await open(page);
-  await page.evaluate(() => { window.__speech.hold = true; });
-  await page.getByRole('button', { name: 'Dicter' }).click();
-  await expect(page.getByRole('button', { name: 'Dicter' })).toHaveAttribute('aria-pressed', 'true');
-  await page.keyboard.press('Escape');
-  await expect(page.locator('.sheet')).toHaveCount(0);
-  expect(await page.evaluate(() => window.__speech.aborted)).toBe(1);
-});
-
-test('erreurs de dictée : messages clairs, rien n’est ajouté', async ({ page }) => {
-  await page.addInitScript(FAKE_SPEECH);
-  await fresh(page);
-  await page.evaluate(() => saveSettings({ ...getSettings(), voiceConsent: true }));
-  const box = await open(page);
-  const cases = { 'not-allowed': 'Micro refusé', 'no-speech': 'Rien entendu', 'audio-capture': 'Aucun micro', network: 'connexion internet', 'language-not-supported': 'français', autre: 'Dictée impossible' };
-  for (const [code, text] of Object.entries(cases)) {
-    await page.evaluate((c) => { window.__speech.error = c; }, code);
-    await page.getByRole('button', { name: 'Dicter' }).click();
-    await expect(page.locator('#sheet-msg')).toContainText(text);
-  }
-  await expect(box).toHaveValue('');
-});
-
-test('réglages : le consentement se voit et se retire ; la dictée le redemande ensuite', async ({ page }) => {
-  await page.addInitScript(FAKE_SPEECH);
+test('les Réglages n’ont plus de section « Dictée vocale »', async ({ page }) => {
+  await page.addInitScript(BROWSER_WITH_SPEECH);
   await fresh(page, '/settings.html');
-  const check = page.getByLabel('Autoriser la dictée vocale dans la capture');
-  await expect(check).not.toBeChecked();
-  await expect(page.locator('#dictee')).toContainText('votre voix est envoyée à un serveur en ligne');
-  await check.check();
-  expect(await page.evaluate(() => getSettings().voiceConsent)).toBe(true);
-  await page.reload();
-  await expect(check).toBeChecked();
-  await check.uncheck();
-  expect(await page.evaluate(() => getSettings().voiceConsent)).toBe(false);
-  await open(page);
-  await page.getByRole('button', { name: 'Dicter' }).click();
-  await expect(page.locator('#voice-consent')).toBeVisible(); // il redemande
+  await expect(page.getByRole('heading', { name: 'Sauvegarde' })).toBeVisible();
+  await expect(page.locator('#dictee')).toHaveCount(0);
+  await expect(page.getByText('Dictée vocale')).toHaveCount(0);
+  await expect(page.getByLabel('Autoriser la dictée vocale dans la capture')).toHaveCount(0);
 });
 
-test('la dictée ne stocke que du texte : aucun audio n’est conservé par l’appli', async ({ page }) => {
-  await page.addInitScript(FAKE_SPEECH);
+test('un navigateur qui avait accepté la dictée : le réglage est oublié sans erreur', async ({ page }) => {
   await fresh(page);
-  await page.evaluate(() => saveSettings({ ...getSettings(), voiceConsent: true }));
-  const box = await open(page);
-  await page.getByRole('button', { name: 'Dicter' }).click();
-  await expect(box).toHaveValue('Acheter du pain');
-  await box.press('Enter');
-  const stored = await page.evaluate(() => JSON.stringify(Object.entries(localStorage)));
-  expect(stored).not.toMatch(/blob:|data:audio/i);
-  expect(await titles(page)).toEqual(['Acheter du pain']);
+  await page.evaluate(() => localStorage.setItem('gtd_settings', JSON.stringify({ voiceConsent: true, theme: 'light' })));
+  await page.goto('/settings.html');
+  await expect(page.getByRole('heading', { name: 'Sauvegarde' })).toBeVisible();
+  const settings = await page.evaluate(() => getSettings());
+  expect('voiceConsent' in settings).toBe(false);
+  expect(settings.theme).toBe('light');
+  await page.getByLabel('Thème').selectOption('dark'); // une sauvegarde de réglages purge définitivement l'ancienne clé
+  expect(await page.evaluate(() => 'voiceConsent' in JSON.parse(localStorage.getItem('gtd_settings')))).toBe(false);
 });
